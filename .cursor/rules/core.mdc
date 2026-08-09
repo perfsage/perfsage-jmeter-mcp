@@ -77,9 +77,12 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 ## correlator.signatures Conventions
 - `ValueSignature(kind, confidence)` — frozen dataclass; seven KIND_* constants
 - Classification is first-match-wins: uuid → jwt → hex → base64 → opaque → numeric_id → static
-- `_RE_BASE64` uses base64url-only charset (`[A-Za-z0-9\-_=]+`); raw `/` signals URL path not token
-- Opaque guard: length ≥ 12, has letters AND digits, no whitespace, no forward-slash
-- Base64 guard: length ≥ 20 AND (has digit OR has uppercase) — rejects pure-lowercase words
+- `_RE_BASE64` uses full standard + url-safe charset (`[A-Za-z0-9+/\-_=]+`); path-like strings filtered by `_path_like()`
+- `_path_like(value)`: leading `/` → path; `+` anywhere → base64; ends `=` → base64; all segments ≤ 16 chars → path
+- Known limitation: std-base64 with `/`, no `+`/`=`, all segments ≤ 16 chars → classified as static (false negative, documented)
+- Opaque guard: length ≥ 12, has letters AND digits, no whitespace, no `/`, no `%NN` sequence
+- `_RE_PERCENT = re.compile(r"%[0-9A-Fa-f]{2}")` — guards opaque branch against percent-encoded user strings
+- Base64 guard: length ≥ 20 AND (has digit OR has uppercase) AND not `_path_like()` — rejects pure-lowercase words
 - `CONFIDENCE_FLOOR = 0.6`; `is_dynamic(value, floor=CONFIDENCE_FLOOR) -> bool`
 - All regexes precompiled at module level
 

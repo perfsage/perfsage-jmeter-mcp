@@ -24,16 +24,47 @@ _RE_JWT = re.compile(
     r"^ey[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"
 )
 _RE_HEX = re.compile(r"^[0-9a-fA-F]+$")
-# Base64url only (-_): standard base64 (+/) is excluded because '/' in an HTTP
-# parameter value signals a URL path rather than an encoded token, and modern
-# APIs always use the URL-safe variant.  Values found in traffic that contain
-# raw '+' or '/' will already have been percent-encoded by the browser.
-_RE_BASE64 = re.compile(r"^[A-Za-z0-9\-_=]+$")
+# Full standard-base64 plus base64url charset.  Raw '+' and '/' appear in JSON
+# body tokens and header values; they are NOT percent-encoded at the recorder.
+# Path-like strings that happen to match this charset are filtered by _path_like().
+_RE_BASE64 = re.compile(r"^[A-Za-z0-9+/\-_=]+$")
 _RE_NUMERIC = re.compile(r"^\d+$")
 _RE_HAS_DIGIT = re.compile(r"\d")
 _RE_HAS_UPPER = re.compile(r"[A-Z]")
 _RE_HAS_LETTER = re.compile(r"[A-Za-z]")
 _RE_WHITESPACE = re.compile(r"\s")
+# Matches any percent-encoded byte (%NN).  Presence in an opaque candidate
+# signals a user-visible string that has been URL-encoded, not a token.
+_RE_PERCENT = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _path_like(value: str) -> bool:
+    """Return True when *value* looks like a URL path rather than a base64 blob.
+
+    Signals checked in order:
+    - Leading '/' → absolute URL path, always a path.
+    - Contains '+' → raw '+' never appears in a URL path segment; it is a
+      standard-base64 character.  Immediately rejected as a path.
+    - Ends with '=' → base64 padding character; '=' is not a path character.
+      Immediately rejected as a path.
+    - Contains '/' with all slash-delimited segments ≤ 16 chars → every piece
+      is short enough to be a human-readable path word, so the string is
+      treated as a path.
+
+    Known limitation: a standard-base64 token whose '/' divides it into
+    segments all ≤ 16 chars and that contains no '+' or trailing '=' will be
+    misclassified as a path (false negative).  Tokens ≥ ~35 chars are unlikely
+    to hit this because at least one segment will exceed 16 chars.
+    """
+    if value.startswith("/"):
+        return True
+    if "/" not in value:
+        return False
+    if "+" in value:
+        return False
+    if value.endswith("="):
+        return False
+    return all(len(seg) <= 16 for seg in value.split("/"))
 
 
 @dataclass(frozen=True)
@@ -67,24 +98,31 @@ def classify(value: str) -> ValueSignature:
         if n >= 16:
             return ValueSignature(kind=KIND_HEX, confidence=0.8)
 
-    # 4. Base64 / base64url: >= 20 chars, valid charset, mixed-case or has digits.
-    #    Pure-lowercase alphabetic strings (e.g. "sessionidentifier") are excluded
-    #    by the mixed-case/digit guard — they are not encoded data.
+    # 4. Base64 / base64url: >= 20 chars, valid charset, mixed-case or has digits,
+    #    and not a URL path.  _path_like() separates slash-delimited path strings
+    #    from encoded tokens using '+', '=', and segment-length signals.
     if (
         len(value) >= 20
         and _RE_BASE64.match(value)
         and (_RE_HAS_DIGIT.search(value) or _RE_HAS_UPPER.search(value))
+        and not _path_like(value)
     ):
         return ValueSignature(kind=KIND_BASE64, confidence=0.75)
 
     # 5. Opaque token: long enough, has both letters and digits, no whitespace,
     #    no forward-slash (slashes indicate URL paths, not tokens).
+    #    Percent-encoded sequences (%NN) signal a decoded user-visible string
+    #    (e.g. "Hello%20World"), not a server-generated token; these are excluded
+    #    to avoid spurious extractors.  A genuine token containing a literal '%'
+    #    followed by two hex chars would be misclassified as static — an
+    #    acceptable trade-off since such tokens are vanishingly rare.
     if (
         len(value) >= 12
         and _RE_HAS_LETTER.search(value)
         and _RE_HAS_DIGIT.search(value)
         and not _RE_WHITESPACE.search(value)
         and "/" not in value
+        and not _RE_PERCENT.search(value)
     ):
         return ValueSignature(kind=KIND_OPAQUE, confidence=0.65)
 

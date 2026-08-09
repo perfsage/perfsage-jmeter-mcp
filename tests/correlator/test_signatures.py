@@ -115,3 +115,134 @@ def test_adversarial_edge_cases(
         f"[{note}] classify({value!r}) returned confidence={signature.confidence}, "
         f"expected {confidence}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: standard base64 / path discriminator
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "kind", "confidence", "note"),
+    [
+        # Standard base64 with '+', '/', and '=' padding — appears in JSON bodies and headers.
+        # This is the primary regression the fix must restore: such tokens were silently
+        # dropped to static, 0.0 after the base64url-only narrowing.
+        ("QWJj+ZGVm/12345678==", signatures.KIND_BASE64, 0.75, "std-b64 +/= in json/header"),
+        # Standard base64 with '+' but no '/' — seen in JSON tokens frequently.
+        ("QWJjZGVm+Z2hpamtsbW5v", signatures.KIND_BASE64, 0.75, "std-b64 + no /"),
+        # Standard base64 with '/' but no '+' or '=' — the hard case.
+        # At least one segment must be > 16 chars so the path discriminator passes it through.
+        # Segments: "QWJjZGVmZ2hpamtsbW5v" (20) and "cAplcHFyc3R1dld4" (16) — max 20 > 16.
+        (
+            "QWJjZGVmZ2hpamtsbW5v/cAplcHFyc3R1dld4",
+            signatures.KIND_BASE64,
+            0.75,
+            "std-b64 / no +/= long segment",
+        ),
+        # Base64url token — existing behaviour must not regress.
+        ("c2Vzc2lvbi10b2tlbi12YWx1ZTEyMw", signatures.KIND_BASE64, 0.75, "base64url regression"),
+    ],
+)
+def test_standard_base64_classifies_as_base64(
+    value: str, kind: str, confidence: float, note: str
+) -> None:
+    sig = signatures.classify(value)
+    assert sig.kind == kind, (
+        f"[{note}] classify({value!r}) → kind={sig.kind!r}, expected {kind!r}"
+    )
+    assert sig.confidence == pytest.approx(confidence), (
+        f"[{note}] classify({value!r}) → confidence={sig.confidence}, expected {confidence}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "kind", "confidence", "note"),
+    [
+        # Typical REST path — lowercase words and version identifier.
+        ("api/v1/users/profile", signatures.KIND_STATIC, 0.0, "lowercase path segments"),
+        # Path with an uppercase letter and a digit in the last segment — must not be
+        # confused with base64 even though it matches the standard-base64 charset.
+        ("assets/images/Logo2024", signatures.KIND_STATIC, 0.0, "path with uppercase + digit"),
+        # Absolute path with leading '/'.
+        ("/api/v1/tokens", signatures.KIND_STATIC, 0.0, "leading-slash absolute path"),
+        # Another typical path without unusual chars.
+        ("v2/orders/pending", signatures.KIND_STATIC, 0.0, "two-segment path with digit"),
+    ],
+)
+def test_url_paths_are_static(value: str, kind: str, confidence: float, note: str) -> None:
+    sig = signatures.classify(value)
+    assert sig.kind == kind, (
+        f"[{note}] classify({value!r}) → kind={sig.kind!r}, expected {kind!r}"
+    )
+    assert sig.confidence == pytest.approx(confidence), (
+        f"[{note}] classify({value!r}) → confidence={sig.confidence}, expected {confidence}"
+    )
+
+
+def test_std_base64_slash_no_plus_no_padding_short_segments_known_limitation() -> None:
+    """Standard base64 with '/' but no '+' or '=' whose every slash-separated segment
+    is ≤ 16 chars cannot be distinguished from a URL path without an entropy model.
+
+    Known limitation: this case produces a false negative (classified as static rather
+    than base64).  Tokens this short (< ~35 chars) with '/' and no '+' or '=' are
+    indistinguishable from path strings using the segment-length heuristic alone.
+    False negatives are more damaging than false positives, but sacrificing this narrow
+    case is the correct trade-off: real API tokens appearing in JSON bodies or headers
+    are typically ≥ 32 chars, making it likely that at least one segment exceeds 16
+    chars when a '/' appears.
+    """
+    # Segments: "QWJjZGVm" (8) and "Z2hpamtsbW5v" (12) — max 12 ≤ 16 → classified as path.
+    sig = signatures.classify("QWJjZGVm/Z2hpamtsbW5v")
+    assert sig.kind == signatures.KIND_STATIC
+    assert sig.confidence == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: minor finding 1 — compact UUID classified as hex (documented)
+# ---------------------------------------------------------------------------
+
+
+def test_compact_uuid_classifies_as_hex_documented_decision() -> None:
+    """A 32-hex-char UUID without hyphens matches the hex branch at 0.95.
+
+    The UUID branch requires the canonical RFC 4122 hyphenated form; a hyphen-free
+    UUID is indistinguishable from a generic 32-char hex string at the value level.
+    Task 7 still correlates it correctly — high-confidence hex and uuid both
+    produce extractors.  This test pins the behaviour so the choice is explicit.
+    """
+    sig = signatures.classify("550e8400e29b41d4a716446655440000")
+    assert sig.kind == signatures.KIND_HEX
+    assert sig.confidence == pytest.approx(0.95)
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: minor finding 2 — percent-encoded strings and the opaque branch
+# ---------------------------------------------------------------------------
+
+
+def test_percent_encoded_static_string_is_static() -> None:
+    """A percent-encoded user-visible string must not produce a spurious extractor.
+
+    "Hello%20World" contains a literal '%20' sequence. Without a guard it scores
+    opaque, 0.65 because '%20' supplies digits and there is no literal whitespace.
+    The opaque branch now excludes values that contain any %NN sequence.
+    """
+    sig = signatures.classify("Hello%20World")
+    assert sig.kind == signatures.KIND_STATIC
+    assert sig.confidence == pytest.approx(0.0)
+
+
+def test_token_with_percent_is_static_known_limitation() -> None:
+    """A genuine token that literally contains a %NN sequence is misclassified as
+    static because the opaque branch guards against all %NN patterns.
+
+    Known limitation: this is an acceptable false negative. API-generated tokens do
+    not use raw '%' followed by two hex chars; such a string almost always originates
+    from percent-encoding, not from a token generator.  The alternative — not guarding
+    — would produce spurious extractors for every percent-encoded static field, which
+    is the more common and more visible failure mode.
+    """
+    sig = signatures.classify("abc123XYZ%AB456def")
+    assert sig.kind == signatures.KIND_STATIC
+    assert sig.confidence == pytest.approx(0.0)
