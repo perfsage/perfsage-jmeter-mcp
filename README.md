@@ -38,15 +38,28 @@ Point Cursor / Claude at this MCP server and ask for a performance test. It will
 
 ## ⚡ 60-second setup
 
+Requires **Python 3.10+**. Prefer [uv](https://docs.astral.sh/uv/) (macOS system `python3` is often 3.9; uv-managed Pythons also block bare `pip` via PEP 668).
+
 ```bash
-# try it
+# try it (no install)
+uvx perfsage-jmeter-mcp --version
 uvx perfsage-jmeter-mcp
 ```
 
 ```bash
-# or install
-pip install perfsage-jmeter-mcp
+# install as a user tool (recommended)
+uv tool install perfsage-jmeter-mcp
+perfsage-jmeter-mcp --version
 ```
+
+```bash
+# or inside a project venv
+uv venv --python 3.12
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+uv pip install perfsage-jmeter-mcp
+```
+
+> **Do not** run `python3.12 -m pip install …` against a uv-managed interpreter — you’ll get `externally-managed-environment`. Use `uv tool install` / `uv pip install` / a venv instead. Apple’s `/usr/bin/python3` (3.9) cannot see this package at all (`requires-python >=3.10`).
 
 ### 🔌 Connect Cursor / Claude Desktop
 
