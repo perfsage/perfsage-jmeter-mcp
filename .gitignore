@@ -17,3 +17,7 @@ jmeter.log
 .superpowers/
 .playwright-mcp/
 .DS_Store
+
+# local README preview renders
+assets/readme/*-900.png
+assets/readme/hero-f*.png
