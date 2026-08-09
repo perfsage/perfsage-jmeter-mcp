@@ -11,8 +11,8 @@ REQUIRED_PLUGINS: tuple[str, ...] = (
     "jpgc-casutg",
     "jpgc-tst",
     "jpgc-json",
-    "jpgc-cmn",
     "jpgc-dummy",
+    "perfsage-slo-reporter",
 )
 DEFAULT_ERROR_RATE_THRESHOLD: float = 0.05
 DEFAULT_P95_CEILING_MS: float = 5000.0

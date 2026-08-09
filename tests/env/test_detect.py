@@ -45,14 +45,26 @@ def test_detects_installed_and_missing_plugins(tmp_path: Path) -> None:
     ext = tmp_path / "lib" / "ext"
     ext.mkdir(parents=True)
     (ext / "jmeter-plugins-casutg-2.10.jar").write_bytes(b"")
-    (ext / "jmeter-plugins-cmn-jmeter-0.6.jar").write_bytes(b"")
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
 
     status = detect.detect_plugins(tmp_path)
 
     assert "jpgc-casutg" in status.installed
-    assert "jpgc-cmn" in status.installed
+    assert "perfsage-slo-reporter" in status.installed
     assert "jpgc-tst" in status.missing
     assert status.ext_dir == ext
+
+
+def test_detects_perfsage_slo_reporter_from_realistic_jar_name(tmp_path: Path) -> None:
+    """perfsage-slo-reporter (no jpgc- prefix) must be detected from its real jar name."""
+    ext = tmp_path / "lib" / "ext"
+    ext.mkdir(parents=True)
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
+
+    status = detect.detect_plugins(tmp_path, required=("perfsage-slo-reporter",))
+
+    assert status.installed == ("perfsage-slo-reporter",)
+    assert status.missing == ()
 
 
 def test_reports_missing_plugins_when_ext_dir_absent(tmp_path: Path) -> None:
@@ -66,8 +78,9 @@ def test_environment_is_ready_when_java_jmeter_and_plugins_are_satisfied(tmp_pat
     jmeter_home = tmp_path / "jmeter" / config.JMETER_DIR_NAME
     ext = jmeter_home / "lib" / "ext"
     ext.mkdir(parents=True)
-    for jar in ("casutg", "tst", "json", "cmn", "dummy"):
+    for jar in ("casutg", "tst", "json", "dummy"):
         (ext / f"jmeter-plugins-{jar}-1.0.jar").write_bytes(b"")
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
     bin_dir = jmeter_home / "bin"
     bin_dir.mkdir()
     (bin_dir / "jmeter").write_text("#!/bin/sh\n")

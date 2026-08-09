@@ -40,5 +40,5 @@ def test_pinned_versions_match_the_spec() -> None:
     assert config.JDK_FEATURE_VERSION == 21
     assert list(config.SUPPORTED_JAVA_RANGE) == [17, 18, 19, 20, 21]
     assert config.REQUIRED_PLUGINS == (
-        "jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-cmn", "jpgc-dummy"
+        "jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-dummy", "perfsage-slo-reporter"
     )

@@ -24,8 +24,9 @@ def _seed_managed_install(paths: config.PerfSagePaths) -> None:
     jmeter_home = paths.jmeter / config.JMETER_DIR_NAME
     ext = jmeter_home / "lib" / "ext"
     ext.mkdir(parents=True)
-    for plugin in ("casutg", "tst", "json", "cmn", "dummy"):
+    for plugin in ("casutg", "tst", "json", "dummy"):
         (ext / f"jmeter-plugins-{plugin}-1.0.jar").write_bytes(b"")
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
     (jmeter_home / "bin").mkdir()
     (jmeter_home / "bin" / "jmeter").write_text("#!/bin/sh\n")
     java_bin = paths.jdk / "current" / "bin"
@@ -56,8 +57,9 @@ def test_unsupported_java_triggers_a_managed_jdk_install(tmp_path: Path) -> None
     jmeter_home = paths.jmeter / config.JMETER_DIR_NAME
     ext = jmeter_home / "lib" / "ext"
     ext.mkdir(parents=True)
-    for plugin in ("casutg", "tst", "json", "cmn", "dummy"):
+    for plugin in ("casutg", "tst", "json", "dummy"):
         (ext / f"jmeter-plugins-{plugin}-1.0.jar").write_bytes(b"")
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
     (jmeter_home / "bin").mkdir()
     (jmeter_home / "bin" / "jmeter").write_text("#!/bin/sh\n")
     fetched: list[str] = []
