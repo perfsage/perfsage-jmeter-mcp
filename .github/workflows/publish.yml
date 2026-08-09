@@ -1,0 +1,79 @@
+name: Publish to PyPI
+
+# Publishes whenever a GitHub Release is published (prefer tag vX.Y.Z matching
+# pyproject version). Uses OpenID Connect trusted publishing — no long-lived
+# PyPI token in GitHub secrets.
+#
+# One-time PyPI setup (https://pypi.org/manage/account/publishing/):
+#   Owner:      perfsage
+#   Repository: perfsage-jmeter-mcp
+#   Workflow:   publish.yml
+#   Environment: pypi
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type publish to confirm a manual publish from this ref'
+        required: true
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' || inputs.confirm == 'publish'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Verify tag matches package version
+        if: github.event_name == 'release'
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(python - <<'PY'
+          import tomllib
+          print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])
+          PY
+          )
+          echo "tag=$TAG version=$VER"
+          test "$TAG" = "$VER"
+
+      - name: Build
+        run: uv build
+
+      - name: Twine check
+        run: uvx twine check dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-pypi:
+    name: publish (PyPI)
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/perfsage-jmeter-mcp
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

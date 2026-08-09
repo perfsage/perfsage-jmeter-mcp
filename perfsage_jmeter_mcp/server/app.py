@@ -17,9 +17,10 @@ from perfsage_jmeter_mcp.correlator.engine import (
     CorrelationReport,
     Extractor,
 )
+from perfsage_jmeter_mcp.editor.apply import edit_jmx as apply_edit_jmx
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.generator.jmx import write_jmx
-from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
+from perfsage_jmeter_mcp.generator.workload import WorkloadProfile, parse_workload
 from perfsage_jmeter_mcp.recorder import har, openapi, postman
 from perfsage_jmeter_mcp.recorder.models import Flow
 from perfsage_jmeter_mcp.runner import adaptive, executor
@@ -38,12 +39,12 @@ WorkloadInput = Annotated[
             "properties": {
                 "strategy": {
                     "type": "string",
-                    "enum": ["fixed", "ramp", "stress"],
+                    "enum": ["fixed", "ramp", "stress", "burst"],
                     "default": "fixed",
                 },
                 "profile": {
                     "type": "string",
-                    "enum": ["fixed", "ramp", "stress"],
+                    "enum": ["fixed", "ramp", "stress", "burst"],
                     "description": "Alias for strategy",
                 },
                 "threads": {"type": "integer"},
@@ -60,9 +61,43 @@ WorkloadInput = Annotated[
                 "loops": {"type": "integer", "default": -1},
                 "throughput_rpm": {"type": "number"},
                 "think_time_ms": {"type": "integer", "default": 0},
+                "burst_threads": {"type": "integer"},
+                "burst_duration_seconds": {"type": "integer"},
+                "burst_start_seconds": {"type": "integer", "default": 0},
             },
             "required": ["threads"],
             "additionalProperties": False,
+        }
+    ),
+]
+EditOperations = Annotated[
+    list[dict[str, Any]],
+    Field(
+        json_schema_extra={
+            "title": "EditOperations",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "set_workload",
+                            "change_method",
+                            "set_path",
+                            "set_header",
+                            "set_body",
+                            "rename_sampler",
+                            "wrap_loop",
+                            "wrap_while",
+                            "add_jsr223",
+                        ],
+                    }
+                },
+                "required": ["op"],
+                "additionalProperties": True,
+            },
         }
     ),
 ]
@@ -250,23 +285,6 @@ def _correlation_report_from_dict(payload: dict[str, Any]) -> CorrelationReport:
     )
 
 
-_WORKLOAD_ALIASES = {
-    "profile": "strategy",
-    "ramp_seconds": "ramp_up_seconds",
-    "duration": "duration_seconds",
-}
-_WORKLOAD_KEYS = frozenset(
-    {
-        "strategy",
-        "threads",
-        "ramp_up_seconds",
-        "duration_seconds",
-        "loops",
-        "throughput_rpm",
-        "think_time_ms",
-        *_WORKLOAD_ALIASES,
-    }
-)
 _GUARDRAIL_ALIASES = {
     "i_understand_the_risk": "acknowledged_risk",
     "max_error_rate": "error_rate_threshold",
@@ -326,36 +344,7 @@ def _reject_unknown_keys(
 
 
 def _workload_from_dict(payload: dict[str, Any]) -> WorkloadProfile:
-    _reject_unknown_keys(
-        payload,
-        _WORKLOAD_KEYS,
-        attempted="parse workload profile",
-        error_type=errors.ScriptGenerationError,
-    )
-    data = _apply_aliases(
-        payload,
-        _WORKLOAD_ALIASES,
-        attempted="parse workload profile",
-        error_type=errors.ScriptGenerationError,
-    )
-    missing = [key for key in ("threads", "duration_seconds") if key not in data]
-    if missing:
-        raise errors.ScriptGenerationError(
-            attempted="parse workload profile",
-            failure="missing required keys",
-            values={"missing": ",".join(missing)},
-        )
-    return WorkloadProfile.from_dict(
-        {
-            "strategy": data.get("strategy", "fixed"),
-            "threads": int(data["threads"]),
-            "ramp_up_seconds": int(data.get("ramp_up_seconds", 0)),
-            "duration_seconds": int(data["duration_seconds"]),
-            "loops": int(data.get("loops", -1)),
-            "throughput_rpm": data.get("throughput_rpm"),
-            "think_time_ms": int(data.get("think_time_ms", 0)),
-        }
-    )
+    return parse_workload(payload)
 
 
 def _guardrails_from_dict(payload: dict[str, Any] | None) -> guardrail_mod.GuardrailConfig:
@@ -620,6 +609,52 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 payload["jmx_truncated"] = True
             else:
                 payload["jmx"] = xml
+            return payload
+
+        return _guard(_run)
+
+    @server.tool()
+    def edit_jmx(
+        plan_path: str,
+        operations: EditOperations,
+        output_path: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Apply structured edits to an existing JMX plan and write a new file.
+
+        Use after generate_jmx (or with a hand-written single-ThreadGroup plan).
+        The LLM translates natural-language asks into operations such as
+        set_workload (fixed/ramp/stress/burst), change_method, wrap_loop,
+        wrap_while, and add_jsr223. Writes a new plan by default; set
+        overwrite=true only to replace plan_path. Returns path, summary,
+        ops_applied, and next_action.
+        """
+
+        def _run() -> dict[str, Any]:
+            if output_path is None:
+                run_id = store.new_run_id("edit")
+                dest = resolved.runs / run_id / "plan.jmx"
+            else:
+                dest = Path(output_path)
+            result = apply_edit_jmx(
+                plan_path,
+                list(operations),
+                output_path=dest,
+                overwrite=overwrite,
+            )
+            payload: dict[str, Any] = {
+                "path": str(result.path),
+                "summary": result.summary,
+                "ops_applied": result.ops_applied,
+                "next_action": (
+                    f"Call run_test with plan_path={result.path!s} "
+                    "(or edit_jmx again for further changes)."
+                ),
+            }
+            if len(result.xml) > _JMX_INLINE_LIMIT:
+                payload["jmx_truncated"] = True
+            else:
+                payload["jmx"] = result.xml
             return payload
 
         return _guard(_run)

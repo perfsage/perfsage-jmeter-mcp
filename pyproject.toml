@@ -1,12 +1,23 @@
 [project]
 name = "perfsage-jmeter-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "PerfSage JMeter MCP - self-healing JMeter environments, auto-correlated scripts, adaptive workload discovery, and SLO-aware analysis for LLM agents"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Aashish Bajpai", email = "hello@perfsage.com" }]
 keywords = ["jmeter", "performance-testing", "mcp", "model-context-protocol", "slo", "sre", "load-testing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+    "Topic :: System :: Benchmark",
+]
 dependencies = [
     "mcp[cli]>=1.2.0,<2",
     "httpx>=0.27",

@@ -96,8 +96,9 @@ That’s the whole onboarding.
 | 1️⃣ | `ensure_environment` | Ready runtime (native or Docker) |
 | 2️⃣ | `import_traffic` | Clean application Flow (static noise filtered) |
 | 3️⃣ | `correlate_flow` + `generate_jmx` | Replayable JMeter 5.6.3 plan |
-| 4️⃣ | `run_test` / `discover_workload` | Guarded execution + capacity profile |
-| 5️⃣ | `compile_report` | Markdown + HTML + JSON, verdict first |
+| 4️⃣ | `edit_jmx` (optional) | Workload / structure tweaks (burst, loops, JSR223, …) |
+| 5️⃣ | `run_test` / `discover_workload` | Guarded execution + capacity profile |
+| 6️⃣ | `compile_report` | Markdown + HTML + JSON, verdict first |
 
 ---
 
@@ -111,9 +112,10 @@ You:  Import tests/recorder/fixtures/login_flow.har (correlation demo; host is o
 Agent: import_traffic → 4 app requests
        correlate_flow → csrf_token, token, cart_id, SESSION (cookie-managed)
 
-You:  Generate a fixed plan at 20 threads / 120s, then find capacity.
+You:  Generate a fixed plan at 20 threads / 120s, then run a 5-minute burst inside 20 minutes.
 Agent: generate_jmx → ${__P(perfsage.threads,20)} / ${__P(perfsage.duration,120)}
-       discover_workload → knee at N, recommend fixed @ 0.8N
+       edit_jmx → set_workload burst (Ultimate Thread Group)
+       run_test / discover_workload → guarded execution + capacity
 
 You:  Compile the report with examples/slo.properties.
 Agent: compile_report → PASS/WARN/FAIL leading with p95 + p99
@@ -131,6 +133,7 @@ Agent: compile_report → PASS/WARN/FAIL leading with p95 + p99
 | 📥 `import_traffic` | HAR / OpenAPI / Postman → Flow |
 | 🔗 `correlate_flow` | Dynamic values → variables + extractors |
 | 📝 `generate_jmx` | Correlated Flow → JMeter 5.6.3 plan |
+| ✏️ `edit_jmx` | Structured ops on an existing plan (new file by default) |
 | 🚀 `run_test` | Execute with always-on guardrails |
 | 📈 `discover_workload` | Adaptive knee-point discovery |
 | 📊 `analyze_results` | JTL → metrics, bottlenecks, p95/p99 |

@@ -358,6 +358,76 @@ Plans larger than 200_000 characters return `jmx_truncated: true` instead of inl
 
 ---
 
+## `edit_jmx`
+
+Apply structured edits to an existing single-ThreadGroup `.jmx` and write a **new** plan by default. The LLM translates natural-language asks into `operations[]`.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `plan_path` | str | required | Source `.jmx` |
+| `operations` | list[object] | required | Ordered edit ops (see below) |
+| `output_path` | str \| null | `null` | Defaults to `~/.perfsage/runs/edit-<id>/plan.jmx` |
+| `overwrite` | bool | `false` | Required to replace `plan_path` in place |
+
+**Ops:** `set_workload`, `change_method`, `set_path`, `set_header`, `set_body`, `rename_sampler`, `wrap_loop`, `wrap_while`, `add_jsr223`.
+
+Selectors use exactly one of `name` / `index` / `name_regex`, plus optional `match` (`first`\|`all`).
+
+**Workload strategies:** `fixed`, `ramp`, `stress`, `burst` (`burst_threads`, `burst_duration_seconds`, `burst_start_seconds`). Burst emits Ultimate Thread Group.
+
+**Example call** (burst + wrap a checkout while cart has items + force GET→POST):
+
+```json
+{
+  "plan_path": "/tmp/plan.jmx",
+  "operations": [
+    {
+      "op": "set_workload",
+      "workload": {
+        "strategy": "burst",
+        "threads": 20,
+        "duration_seconds": 1200,
+        "burst_threads": 100,
+        "burst_duration_seconds": 300,
+        "burst_start_seconds": 600
+      }
+    },
+    {
+      "op": "wrap_while",
+      "condition": "${cart_count}>0",
+      "max_loops": 25,
+      "name_regex": ".*checkout.*"
+    },
+    {
+      "op": "change_method",
+      "method": "POST",
+      "match": "all",
+      "from_method": "GET"
+    }
+  ],
+  "output_path": "/tmp/plan-burst.jmx"
+}
+```
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "path": "/tmp/plan-burst.jmx",
+  "summary": "set_workload strategy=burst threads=20; wrap_while …; change_method → POST …",
+  "ops_applied": ["set_workload strategy=burst threads=20", "wrap_while …", "change_method → POST (N sampler(s))"],
+  "next_action": "Call run_test with plan_path=/tmp/plan-burst.jmx (or edit_jmx again for further changes).",
+  "jmx": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>…"
+}
+```
+
+JSR223 scripts (`add_jsr223`, default language `groovy`; `beanshell` alias) run inside JMeter — cap 32 KiB; no sandbox.
+
+---
+
 ## `run_test`
 
 Execute a JMX with always-on guardrails. Calls `ensure_environment` first.
