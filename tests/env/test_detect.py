@@ -128,4 +128,67 @@ def test_report_serialises_to_a_json_safe_dict(tmp_path: Path) -> None:
 
     assert json.dumps(payload)
     assert payload["ready"] is False
-    assert payload["java"]["present"] is False  # type: ignore[index]
+    assert payload["java"]["present"] is False
+
+
+# ── Finding 1: _detect_jmeter fallthrough ────────────────────────────────────
+
+
+def test_jmeter_home_broken_binary_falls_through_to_path(tmp_path: Path) -> None:
+    """JMETER_HOME with a failing binary must fall through and resolve via PATH."""
+    # A JMETER_HOME whose jmeter exits non-zero with no parseable version
+    broken_home = tmp_path / "broken_jmeter"
+    (broken_home / "bin").mkdir(parents=True)
+    (broken_home / "bin" / "jmeter").write_text("#!/bin/sh\n")
+
+    # A working jmeter reachable via PATH (must be executable for shutil.which)
+    good_bin_dir = tmp_path / "good_jmeter" / "bin"
+    good_bin_dir.mkdir(parents=True)
+    good_exe = good_bin_dir / "jmeter"
+    good_exe.write_text("#!/bin/sh\n")
+    good_exe.chmod(0o755)
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        exe = argv[0]
+        if exe == str(broken_home / "bin" / "jmeter"):
+            return 1, "", "broken: cannot start"
+        if exe == str(good_exe):
+            return 0, JMETER_BANNER, ""
+        if argv[0] == "docker":
+            return 127, "", ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    report = detect.detect_environment(
+        config.PerfSagePaths.for_root(tmp_path),
+        runner=runner,
+        env={"JMETER_HOME": str(broken_home), "PATH": str(good_bin_dir)},
+    )
+
+    assert report.jmeter.version == "5.6.3"
+    assert report.jmeter.home == tmp_path / "good_jmeter"
+    assert report.jmeter.present is True
+
+
+def test_all_jmeter_candidates_fail_problem_has_no_literal_none(tmp_path: Path) -> None:
+    """When every candidate fails, problems must not contain the literal string 'None'."""
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        return 1, "", "broken"
+
+    report = detect.detect_environment(
+        config.PerfSagePaths.for_root(tmp_path),
+        runner=runner,
+        env={"JMETER_HOME": str(tmp_path / "fake_jmeter")},
+    )
+
+    for problem in report.problems:
+        assert "None" not in problem, f"Problem contains literal None: {problem!r}"
+
+
+# ── Finding 2: HostPlatform.current() ────────────────────────────────────────
+
+
+def test_host_platform_current_returns_valid_values() -> None:
+    host = detect.HostPlatform.current()
+    assert host.system in {"darwin", "linux", "windows"}
+    assert host.arch in {"x64", "aarch64"}

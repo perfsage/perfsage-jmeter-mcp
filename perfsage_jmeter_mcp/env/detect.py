@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 from perfsage_jmeter_mcp import config
 
@@ -106,7 +106,7 @@ class EnvironmentReport:
     ready: bool
     problems: tuple[str, ...]
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dict (all Path values converted to strings)."""
 
         def _p(path: Path | None) -> str | None:
@@ -248,11 +248,18 @@ def _detect_jmeter(
     """Detect JMeter following the preference order: managed → JMETER_HOME → PATH.
 
     Returns (JMeterStatus, jmeter_home_or_None).
+    A candidate is only accepted when its binary produces a parseable version string;
+    otherwise detection continues to the next candidate (mirrors _detect_java).
     """
 
-    def _run_jmeter(executable: Path, home: Path, source: str) -> tuple[JMeterStatus, Path]:
+    def _try_jmeter(
+        executable: Path, home: Path, source: str
+    ) -> tuple[JMeterStatus, Path] | None:
+        """Probe one candidate.  Returns None when no parseable version is obtained."""
         rc, stdout, stderr = runner([str(executable), "--version"])
         version = parse_jmeter_version(stdout + "\n" + stderr)
+        if version is None:
+            return None
         supported = version == config.JMETER_VERSION
         detail = f"{source}: {executable} (rc={rc})"
         return (
@@ -270,13 +277,17 @@ def _detect_jmeter(
     # 1. Managed install
     managed_jmeter = paths.jmeter / config.JMETER_DIR_NAME / "bin" / "jmeter"
     if managed_jmeter.exists():
-        return _run_jmeter(managed_jmeter, paths.jmeter / config.JMETER_DIR_NAME, "managed")
+        result = _try_jmeter(managed_jmeter, paths.jmeter / config.JMETER_DIR_NAME, "managed")
+        if result is not None:
+            return result
 
     # 2. JMETER_HOME env var
     jmeter_home_str = env.get("JMETER_HOME")
     if jmeter_home_str:
         jmeter_home = Path(jmeter_home_str)
-        return _run_jmeter(jmeter_home / "bin" / "jmeter", jmeter_home, "JMETER_HOME")
+        result = _try_jmeter(jmeter_home / "bin" / "jmeter", jmeter_home, "JMETER_HOME")
+        if result is not None:
+            return result
 
     # 3. PATH
     path_val = env.get("PATH")
@@ -284,7 +295,9 @@ def _detect_jmeter(
     if jmeter_on_path:
         executable = Path(jmeter_on_path)
         home = executable.parent.parent
-        return _run_jmeter(executable, home, "PATH")
+        result = _try_jmeter(executable, home, "PATH")
+        if result is not None:
+            return result
 
     return (
         JMeterStatus(
