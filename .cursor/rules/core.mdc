@@ -52,6 +52,10 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Always-on; relax ok; loose bounds (`error_rate>0.5`, `p95>120000`) need `acknowledged_risk` (design: `i_understand_the_risk`)
 - `GuardrailMonitor`: rate rules after `minimum_samples`; gateway streak immediate; first breach only; `>` thresholds
 - Breach msgs name observed + threshold (e.g. `error rate 12.5% … exceeds the 5.0% guardrail`)
+- `run_test` calls `guardrails.validate()` before launch; child env only (`JAVA_HOME` + JDK `bin` on `PATH`)
+- Native vs Docker argv via `provision.execution_mode`; Docker image `justb4/jmeter:5.5`; plan/results must be under workdir
+- Poll loop tails JTL (`tail_samples` skips partial last line); breach → terminate/wait/kill; statuses completed|aborted_by_guardrail|failed|timed_out
+- Clear prior `results.jtl` / `html/` for run_id before launch; inject `ProcessLauncher` in tests
 
 ## TDD / Git
 - RED then GREEN; full suite before commit
