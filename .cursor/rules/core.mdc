@@ -58,6 +58,16 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `verify_checksum` accepts ASF-style `"<hash>  <filename>"` strings, compares lowercase
 - `tarfile.extractall` needs `filter="data"` on Python 3.12+ to avoid DeprecationWarning as error
 
+## recorder Conventions
+- `CapturedResponse`, `CapturedRequest`, `Flow` — frozen dataclasses; `to_dict()` hand-written (no tuples in output), `from_dict()` class methods for round-trip
+- `CapturedRequest` derived properties (`scheme`, `host`, `port`, `path`, `name`) via `urllib.parse.urlsplit`; `port` defaults: https→443, http→80
+- HAR timestamps: replace trailing `Z` with `+00:00` before `datetime.fromisoformat` (3.10 compat)
+- `Flow.filtered(predicate)` re-indexes remaining requests via `dataclasses.replace`
+- `STATIC_EXTENSIONS`: 17 extensions; `ANALYTICS_HOST_FRAGMENTS`: 9 vendor fragments; `/static/` path segment also triggers static filter
+- `parse_har` raises `RecordingError(attempted="parse HAR document", failure="missing 'log' key", values={"top_level_keys": ...})` on missing `log`
+- `load_har` raises `RecordingError` for missing file or invalid JSON; `name` defaults to `path.stem`
+- HAR fixture at `tests/recorder/fixtures/login_flow.har` — 5 entries, exact tokens used by Tasks 5/7/8
+
 ## TDD
 - Write failing test first, observe RED, then implement minimum code for GREEN
 - Run full suite before every commit
