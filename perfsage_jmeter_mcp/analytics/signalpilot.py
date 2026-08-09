@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from perfsage_jmeter_mcp import errors
@@ -57,6 +61,27 @@ class SignalPilotReport:
         }
 
 
+def _candidate_bins() -> Sequence[Path]:
+    return (
+        Path.home() / ".local" / "bin" / "signalpilot",
+        Path("/usr/local/bin/signalpilot"),
+        Path("/opt/homebrew/bin/signalpilot"),
+    )
+
+
+def resolve_signalpilot_bin() -> str:
+    env_bin = os.environ.get("SIGNALPILOT_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    which = shutil.which("signalpilot")
+    if which:
+        return which
+    for candidate in _candidate_bins():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return "signalpilot"
+
+
 def build_argv(
     namespace: str,
     start_ms: int,
@@ -65,7 +90,7 @@ def build_argv(
     context: str | None = None,
 ) -> list[str]:
     argv = [
-        "signalpilot",
+        resolve_signalpilot_bin(),
         "analyze",
         "--namespace",
         namespace,
@@ -134,7 +159,8 @@ def correlate(
             findings=(),
             detail=(
                 "SignalPilot is not installed; install from "
-                f"{_SIGNALPILOT_REPO} to enable Kubernetes RCA correlation"
+                f"{_SIGNALPILOT_REPO} to enable Kubernetes RCA correlation "
+                "(or set SIGNALPILOT_BIN to the absolute CLI path)"
             ),
         )
 

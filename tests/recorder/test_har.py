@@ -71,3 +71,83 @@ def test_malformed_har_raises_a_recording_error_naming_the_problem(tmp_path: Pat
         har.load_har(broken)
 
     assert "log" in str(excinfo.value)
+
+
+def test_query_params_in_url_are_captured_when_query_string_array_empty(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "limit.har"
+    path.write_text(
+        json.dumps(
+            {
+                "log": {
+                    "entries": [
+                        {
+                            "startedDateTime": "2026-08-09T00:00:00.000Z",
+                            "request": {
+                                "method": "GET",
+                                "url": "https://example.test/posts?_limit=2&sort=asc",
+                                "headers": [],
+                                "queryString": [],
+                            },
+                            "response": {
+                                "status": 200,
+                                "headers": [],
+                                "content": {"text": "[]", "mimeType": "application/json"},
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+    )
+
+    flow = har.load_har(path)
+
+    assert flow.requests[0].query == {"_limit": "2", "sort": "asc"}
+
+
+def test_generated_jmx_preserves_url_query_on_sampler_path(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    from perfsage_jmeter_mcp.correlator import engine
+    from perfsage_jmeter_mcp.generator.jmx import build_jmx
+    from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
+
+    path = tmp_path / "limit.har"
+    path.write_text(
+        json.dumps(
+            {
+                "log": {
+                    "entries": [
+                        {
+                            "startedDateTime": "2026-08-09T00:00:00.000Z",
+                            "request": {
+                                "method": "GET",
+                                "url": "https://example.test/posts?_limit=2",
+                                "headers": [],
+                                "queryString": [],
+                            },
+                            "response": {
+                                "status": 200,
+                                "headers": [],
+                                "content": {"text": "[]", "mimeType": "application/json"},
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    flow = har.load_har(path)
+    report = engine.correlate(flow)
+    xml = build_jmx(flow, report, WorkloadProfile.fixed(threads=1, duration_seconds=5))
+    root = ET.fromstring(xml)
+    sampler_path = root.find(".//HTTPSamplerProxy/stringProp[@name='HTTPSampler.path']")
+    args = root.findall(".//HTTPSamplerProxy//stringProp[@name='Argument.name']")
+    arg_names = [a.text for a in args]
+
+    assert sampler_path is not None
+    assert (
+        sampler_path.text is not None and "_limit=2" in sampler_path.text
+    ) or "_limit" in arg_names

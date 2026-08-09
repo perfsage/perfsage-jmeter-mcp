@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from perfsage_jmeter_mcp.errors import RecordingError
 from perfsage_jmeter_mcp.recorder.filters import drop_static_assets
@@ -29,6 +30,10 @@ def _query_to_dict(query_list: list[dict[str, str]]) -> dict[str, str]:
     return result
 
 
+def _query_from_url(url: str) -> dict[str, str]:
+    return {name: value for name, value in parse_qsl(urlsplit(url).query, keep_blank_values=True)}
+
+
 def _parse_entry(index: int, entry: dict[str, Any]) -> CapturedRequest:
     started_dt = _parse_datetime(entry["startedDateTime"])
     if started_dt.tzinfo is None:
@@ -43,6 +48,8 @@ def _parse_entry(index: int, entry: dict[str, Any]) -> CapturedRequest:
     url: str = req["url"]
     headers = _headers_to_dict(req.get("headers", []))
     query = _query_to_dict(req.get("queryString", []))
+    if not query:
+        query = _query_from_url(url)
 
     post_data = req.get("postData")
     body: str | None = post_data["text"] if post_data else None

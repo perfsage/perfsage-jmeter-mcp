@@ -53,6 +53,38 @@ def test_healthy_environment_reports_already_satisfied_and_downloads_nothing(tmp
     assert {action.action for action in result.actions} == {"already_satisfied"}
 
 
+def test_force_docker_selects_docker_when_available_even_if_native_ready(tmp_path: Path) -> None:
+    paths = config.PerfSagePaths.for_root(tmp_path)
+    paths.ensure()
+    _seed_managed_install(paths)
+
+    result = provision.ensure_environment(
+        paths, runner=_healthy_runner, fetcher=lambda u, d: None, env={}, force_docker=True
+    )
+
+    assert result.ready is True
+    assert result.execution_mode == "docker"
+    assert any(a.action == "forced" for a in result.actions)
+
+
+def test_force_docker_fails_when_docker_unavailable(tmp_path: Path) -> None:
+    paths = config.PerfSagePaths.for_root(tmp_path)
+    paths.ensure()
+    _seed_managed_install(paths)
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        if argv[0] == "docker":
+            return 127, "", "not found"
+        return _healthy_runner(argv)
+
+    result = provision.ensure_environment(
+        paths, runner=runner, fetcher=lambda u, d: None, env={}, force_docker=True
+    )
+
+    assert result.ready is False
+    assert result.execution_mode == "docker"
+
+
 def test_unsupported_java_triggers_a_managed_jdk_install(tmp_path: Path) -> None:
     paths = config.PerfSagePaths.for_root(tmp_path)
     paths.ensure()

@@ -4,9 +4,10 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
@@ -25,6 +26,77 @@ from perfsage_jmeter_mcp.runner import adaptive, executor
 from perfsage_jmeter_mcp.runner import guardrails as guardrail_mod
 from perfsage_jmeter_mcp.server.state import RunStore
 
+# Schema-only annotations: FastMCP exposes enums / forbids free-form props in the
+# tool schema, while runtime validation stays in _workload_from_dict / _guardrails_from_dict
+# (so aliases and PerfSageError still flow through _guard as ok:false).
+WorkloadInput = Annotated[
+    dict[str, Any],
+    Field(
+        json_schema_extra={
+            "title": "WorkloadInput",
+            "type": "object",
+            "properties": {
+                "strategy": {
+                    "type": "string",
+                    "enum": ["fixed", "ramp", "stress"],
+                    "default": "fixed",
+                },
+                "profile": {
+                    "type": "string",
+                    "enum": ["fixed", "ramp", "stress"],
+                    "description": "Alias for strategy",
+                },
+                "threads": {"type": "integer"},
+                "ramp_up_seconds": {"type": "integer", "default": 0},
+                "ramp_seconds": {
+                    "type": "integer",
+                    "description": "Alias for ramp_up_seconds",
+                },
+                "duration_seconds": {"type": "integer"},
+                "duration": {
+                    "type": "integer",
+                    "description": "Alias for duration_seconds",
+                },
+                "loops": {"type": "integer", "default": -1},
+                "throughput_rpm": {"type": "number"},
+                "think_time_ms": {"type": "integer", "default": 0},
+            },
+            "required": ["threads"],
+            "additionalProperties": False,
+        }
+    ),
+]
+GuardrailInput = Annotated[
+    dict[str, Any],
+    Field(
+        json_schema_extra={
+            "title": "GuardrailInput",
+            "type": "object",
+            "properties": {
+                "error_rate_threshold": {"type": "number"},
+                "max_error_rate": {
+                    "type": "number",
+                    "description": "Alias for error_rate_threshold",
+                },
+                "p95_ceiling_ms": {"type": "number"},
+                "max_p95_ms": {
+                    "type": "number",
+                    "description": "Alias for p95_ceiling_ms",
+                },
+                "gateway_error_streak": {"type": "integer"},
+                "window_seconds": {"type": "number"},
+                "minimum_samples": {"type": "integer"},
+                "acknowledged_risk": {"type": "boolean"},
+                "i_understand_the_risk": {
+                    "type": "boolean",
+                    "description": "Alias for acknowledged_risk",
+                },
+            },
+            "additionalProperties": False,
+        }
+    ),
+]
+
 SERVER_INSTRUCTIONS = (
     "PerfSage JMeter MCP turns an LLM client into an autonomous performance engineer. "
     "Tools that need JMeter call ensure_environment first automatically before execution. "
@@ -36,9 +108,21 @@ SERVER_INSTRUCTIONS = (
 _JMX_INLINE_LIMIT = 200_000
 
 
-def _guard(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+_DEFAULT_SUCCESS_NEXT = "Continue the PerfSage workflow based on this result."
+_DEFAULT_FAILURE_NEXT = (
+    "Inspect error.type/failure/values, correct the inputs, and retry the same tool."
+)
+
+
+def _guard(
+    fn: Callable[[], dict[str, Any]],
+    *,
+    next_action: str | None = None,
+) -> dict[str, Any]:
     try:
-        return {"ok": True, **fn()}
+        payload = dict(fn())
+        action = str(payload.pop("next_action", None) or next_action or _DEFAULT_SUCCESS_NEXT)
+        return {"ok": True, **payload, "next_action": action}
     except errors.PerfSageError as exc:
         return {
             "ok": False,
@@ -48,6 +132,7 @@ def _guard(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
                 "failure": exc.failure,
                 "values": exc.values,
             },
+            "next_action": _DEFAULT_FAILURE_NEXT,
         }
     except Exception as exc:
         wrapped = errors.AnalysisError(
@@ -63,7 +148,68 @@ def _guard(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
                 "failure": wrapped.failure,
                 "values": wrapped.values,
             },
+            "next_action": _DEFAULT_FAILURE_NEXT,
         }
+
+
+def _compact_flow_dict(flow_dict: dict[str, Any]) -> dict[str, Any]:
+    requests: list[dict[str, Any]] = []
+    for request in flow_dict.get("requests", []):
+        compact = dict(request)
+        response = compact.get("response")
+        if isinstance(response, dict):
+            compact["response"] = {
+                "status": response.get("status", 0),
+                "headers": {},
+                "body": "",
+                "mime_type": response.get("mime_type", ""),
+            }
+        requests.append(compact)
+    return {**flow_dict, "requests": requests}
+
+
+def _persist_flow(
+    paths: config.PerfSagePaths,
+    flow: Flow,
+    *,
+    flow_id: str | None = None,
+) -> tuple[str, Path]:
+    paths.cache.mkdir(parents=True, exist_ok=True)
+    flows_dir = paths.cache / "flows"
+    flows_dir.mkdir(parents=True, exist_ok=True)
+    resolved_id = flow_id or RunStore(paths).new_run_id("flow")
+    RunStore.validate_run_id(resolved_id)
+    path = flows_dir / f"{resolved_id}.json"
+    path.write_text(json.dumps(flow.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return resolved_id, path
+
+
+def _resolve_flow(flow: dict[str, Any] | str) -> Flow:
+    if isinstance(flow, str):
+        path = Path(flow)
+        if not path.is_file():
+            # Allow bare flow_id under the default cache when an absolute path wasn't given.
+            raise errors.RecordingError(
+                attempted="load persisted flow",
+                failure="flow_path does not exist",
+                values={"flow_path": flow},
+            )
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise errors.RecordingError(
+                attempted="load persisted flow",
+                failure="unable to read flow JSON",
+                values={"flow_path": flow, "error": str(exc)},
+            ) from exc
+        if not isinstance(payload, dict):
+            raise errors.RecordingError(
+                attempted="load persisted flow",
+                failure="flow JSON root must be an object",
+                values={"flow_path": flow},
+            )
+        return Flow.from_dict(payload)
+    return Flow.from_dict(flow)
 
 
 def _extractor_from_dict(payload: dict[str, Any]) -> Extractor:
@@ -104,16 +250,110 @@ def _correlation_report_from_dict(payload: dict[str, Any]) -> CorrelationReport:
     )
 
 
+_WORKLOAD_ALIASES = {
+    "profile": "strategy",
+    "ramp_seconds": "ramp_up_seconds",
+    "duration": "duration_seconds",
+}
+_WORKLOAD_KEYS = frozenset(
+    {
+        "strategy",
+        "threads",
+        "ramp_up_seconds",
+        "duration_seconds",
+        "loops",
+        "throughput_rpm",
+        "think_time_ms",
+        *_WORKLOAD_ALIASES,
+    }
+)
+_GUARDRAIL_ALIASES = {
+    "i_understand_the_risk": "acknowledged_risk",
+    "max_error_rate": "error_rate_threshold",
+    "max_p95_ms": "p95_ceiling_ms",
+}
+_GUARDRAIL_KEYS = frozenset(
+    {
+        "error_rate_threshold",
+        "p95_ceiling_ms",
+        "gateway_error_streak",
+        "window_seconds",
+        "minimum_samples",
+        "acknowledged_risk",
+        *_GUARDRAIL_ALIASES,
+    }
+)
+
+
+def _apply_aliases(
+    payload: dict[str, Any],
+    aliases: dict[str, str],
+    *,
+    attempted: str,
+    error_type: type[errors.PerfSageError],
+) -> dict[str, Any]:
+    data = dict(payload)
+    for alias, canonical in aliases.items():
+        if alias not in data:
+            continue
+        if canonical in data and data[canonical] != data[alias]:
+            raise error_type(
+                attempted=attempted,
+                failure="conflicting alias and canonical key",
+                values={"alias": alias, "canonical": canonical},
+            )
+        data[canonical] = data.pop(alias)
+    return data
+
+
+def _reject_unknown_keys(
+    payload: dict[str, Any],
+    allowed: frozenset[str],
+    *,
+    attempted: str,
+    error_type: type[errors.PerfSageError],
+) -> None:
+    unknown = sorted(set(payload) - allowed)
+    if unknown:
+        raise error_type(
+            attempted=attempted,
+            failure="unknown keys",
+            values={
+                "unknown": ",".join(unknown),
+                "allowed": ",".join(sorted(allowed)),
+            },
+        )
+
+
 def _workload_from_dict(payload: dict[str, Any]) -> WorkloadProfile:
+    _reject_unknown_keys(
+        payload,
+        _WORKLOAD_KEYS,
+        attempted="parse workload profile",
+        error_type=errors.ScriptGenerationError,
+    )
+    data = _apply_aliases(
+        payload,
+        _WORKLOAD_ALIASES,
+        attempted="parse workload profile",
+        error_type=errors.ScriptGenerationError,
+    )
+    missing = [key for key in ("threads", "duration_seconds") if key not in data]
+    if missing:
+        raise errors.ScriptGenerationError(
+            attempted="parse workload profile",
+            failure="missing required keys",
+            values={"missing": ",".join(missing)},
+        )
     return WorkloadProfile.from_dict(
         {
-            "strategy": payload.get("strategy", "fixed"),
-            "threads": int(payload["threads"]),
-            "ramp_up_seconds": int(payload.get("ramp_up_seconds", 0)),
-            "duration_seconds": int(payload["duration_seconds"]),
-            "loops": int(payload.get("loops", -1)),
-            "throughput_rpm": payload.get("throughput_rpm"),
-            "think_time_ms": int(payload.get("think_time_ms", 0)),
+            "strategy": data.get("strategy", "fixed"),
+            "threads": int(data["threads"]),
+            "ramp_up_seconds": int(data.get("ramp_up_seconds", 0)),
+            "duration_seconds": int(data["duration_seconds"]),
+            "loops": int(data.get("loops", -1)),
+            "throughput_rpm": data.get("throughput_rpm"),
+            "think_time_ms": int(data.get("think_time_ms", 0)),
         }
     )
 
@@ -121,10 +361,18 @@ def _workload_from_dict(payload: dict[str, Any]) -> WorkloadProfile:
 def _guardrails_from_dict(payload: dict[str, Any] | None) -> guardrail_mod.GuardrailConfig:
     if payload is None:
         return guardrail_mod.GuardrailConfig()
-    data = dict(payload)
-    if "acknowledged_risk" not in data and "i_understand_the_risk" in data:
-        data["acknowledged_risk"] = bool(data["i_understand_the_risk"])
-    data.pop("i_understand_the_risk", None)
+    _reject_unknown_keys(
+        payload,
+        _GUARDRAIL_KEYS,
+        attempted="parse guardrail config",
+        error_type=errors.ExecutionError,
+    )
+    data = _apply_aliases(
+        payload,
+        _GUARDRAIL_ALIASES,
+        attempted="parse guardrail config",
+        error_type=errors.ExecutionError,
+    )
     return guardrail_mod.GuardrailConfig.from_dict(data)
 
 
@@ -135,6 +383,32 @@ def _window_ms(recorded: dict[str, Any]) -> tuple[int, int]:
             int(recorded.get("window_end_ms") or 0),
         )
     return 0, 0
+
+
+def _discovery_results_path(
+    recorded: dict[str, Any],
+    *,
+    paths: config.PerfSagePaths,
+    use_knee_results: bool = False,
+) -> Path | None:
+    """Resolve the JTL used for compile_report on a discovery run."""
+    run_id = str(recorded.get("run_id") or "")
+    if use_knee_results:
+        knee = recorded.get("knee")
+        if isinstance(knee, dict) and knee.get("step") is not None and run_id:
+            knee_candidate = paths.runs / f"{run_id}-step-{int(knee['step'])}" / "results.jtl"
+            if knee_candidate.is_file():
+                return knee_candidate
+    results_path_raw = recorded.get("results_path")
+    if results_path_raw:
+        return Path(str(results_path_raw))
+    steps = recorded.get("steps") or []
+    if steps and run_id:
+        last_step = int(steps[-1]["step"])
+        candidate = paths.runs / f"{run_id}-step-{last_step}" / "results.jtl"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _detect_import_kind(path: Path) -> str:
@@ -183,16 +457,28 @@ def _import_flow(
         )
     resolved_kind = kind if kind != "auto" else _detect_import_kind(path)
     if resolved_kind == "har":
-        return har.load_har(path, include_static=include_static)
-    if resolved_kind == "openapi":
-        return openapi.load_openapi(path, base_url=base_url)
-    if resolved_kind == "postman":
-        return postman.load_postman(path)
-    raise errors.RecordingError(
-        attempted="import traffic",
-        failure="unsupported traffic source kind",
-        values={"kind": resolved_kind, "source_path": source_path},
-    )
+        flow = har.load_har(path, include_static=include_static)
+    elif resolved_kind == "openapi":
+        flow = openapi.load_openapi(path, base_url=base_url)
+    elif resolved_kind == "postman":
+        flow = postman.load_postman(path, base_url=base_url)
+    else:
+        raise errors.RecordingError(
+            attempted="import traffic",
+            failure="unsupported traffic source kind",
+            values={"kind": resolved_kind, "source_path": source_path},
+        )
+    if kind != "auto" and len(flow) == 0:
+        raise errors.RecordingError(
+            attempted="import traffic",
+            failure="explicit kind produced an empty flow (possible kind mismatch)",
+            values={
+                "kind": kind,
+                "source_path": source_path,
+                "hint": "use kind=auto or pick har/openapi/postman that matches the file",
+            },
+        )
+    return flow
 
 
 def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
@@ -216,16 +502,23 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         return _guard(_run)
 
     @server.tool()
-    def ensure_environment(allow_download: bool = True) -> dict[str, Any]:
+    def ensure_environment(
+        allow_download: bool = True,
+        force_docker: bool = False,
+    ) -> dict[str, Any]:
         """Diagnose and heal the local JMeter runtime (JDK, JMeter, plugins, Docker).
 
         Call when the host may lack a usable runtime. Returns a ProvisionResult
-        describing actions taken and the resulting execution_mode.
+        describing actions taken and the resulting execution_mode. Set
+        force_docker=true to prefer Docker when docker_available (even if native
+        is ready).
         """
 
         def _run() -> dict[str, Any]:
             return provision.ensure_environment(
-                resolved, allow_download=allow_download
+                resolved,
+                allow_download=allow_download,
+                force_docker=force_docker,
             ).to_dict()
 
         return _guard(_run)
@@ -236,11 +529,13 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         kind: str = "auto",
         base_url: str | None = None,
         include_static: bool = False,
+        include_response_detail: bool = False,
     ) -> dict[str, Any]:
         """Import HAR, OpenAPI, or Postman traffic into a normalised Flow.
 
         Use at the start of scripting. kind=auto detects by extension/content.
-        Returns flow JSON plus request_count.
+        Returns flow JSON plus request_count. Response headers/bodies are omitted
+        unless include_response_detail=true.
         """
 
         def _run() -> dict[str, Any]:
@@ -250,46 +545,66 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 base_url=base_url,
                 include_static=include_static,
             )
-            return {"flow": flow.to_dict(), "request_count": len(flow)}
+            # Persist the full flow (bodies included) for later correlate/generate.
+            flow_id, flow_path = _persist_flow(resolved, flow)
+            flow_dict = flow.to_dict()
+            if not include_response_detail:
+                flow_dict = _compact_flow_dict(flow_dict)
+            return {
+                "flow": flow_dict,
+                "request_count": len(flow),
+                "flow_id": flow_id,
+                "flow_path": str(flow_path),
+                "next_action": (
+                    "Call correlate_flow with flow_path (preferred) or the returned flow; "
+                    "use include_response_detail=true only when you need inline bodies."
+                ),
+            }
 
         return _guard(_run)
 
     @server.tool()
     def correlate_flow(
-        flow: dict[str, Any],
+        flow: dict[str, Any] | str,
         confidence_floor: float = 0.6,
     ) -> dict[str, Any]:
         """Detect dynamic values and rewrite the flow with JMeter variables.
 
-        Use after import_traffic. Returns the correlation report and rewritten flow.
+        Use after import_traffic. Accepts a flow object or a persisted flow_path.
+        Returns the correlation report, rewritten flow, and a new flow_path.
         """
 
         def _run() -> dict[str, Any]:
-            model = Flow.from_dict(flow)
+            model = _resolve_flow(flow)
             correlation_report = engine.correlate(model, floor=confidence_floor)
             rewritten = engine.apply(model, correlation_report)
+            flow_id, flow_path = _persist_flow(resolved, rewritten)
             return {
                 "report": correlation_report.to_dict(),
                 "flow": rewritten.to_dict(),
+                "flow_id": flow_id,
+                "flow_path": str(flow_path),
+                "next_action": "Call generate_jmx with flow_path or the rewritten flow.",
             }
 
         return _guard(_run)
 
     @server.tool()
     def generate_jmx(
-        flow: dict[str, Any],
+        flow: dict[str, Any] | str,
         correlation_report: dict[str, Any],
-        workload: dict[str, Any],
+        workload: WorkloadInput,
         output_path: str | None = None,
     ) -> dict[str, Any]:
         """Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
 
-        Use after correlate_flow. Returns the written path and inline jmx (or
-        jmx_truncated when the XML exceeds 200_000 characters).
+        Use after correlate_flow. Accepts a flow object or a persisted flow_path.
+        Returns the written path and inline jmx (or jmx_truncated when the XML
+        exceeds 200_000 characters).
         """
 
         def _run() -> dict[str, Any]:
-            model = Flow.from_dict(flow)
+            model = _resolve_flow(flow)
             report_model = _correlation_report_from_dict(correlation_report)
             profile = _workload_from_dict(workload)
             if output_path is None:
@@ -312,27 +627,33 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
     @server.tool()
     def run_test(
         plan_path: str,
-        guardrails: dict[str, Any] | None = None,
+        guardrails: GuardrailInput | None = None,
         properties: dict[str, str] | None = None,
         generate_html_report: bool = True,
         timeout_seconds: float | None = 3600,
+        run_id: str | None = None,
+        overwrite: bool = False,
+        force_docker: bool = False,
     ) -> dict[str, Any]:
         """Execute a JMX plan with always-on guardrails and streamable JTL output.
 
         Calls ensure_environment first. Returns RunResult fields, run_id, and the
         provisioning block. Loose guardrails require acknowledged_risk (alias
-        i_understand_the_risk).
+        i_understand_the_risk). Optional run_id must match [A-Za-z0-9._-]{1,64};
+        collisions require overwrite=true. force_docker prefers Docker when available.
         """
 
         def _run() -> dict[str, Any]:
-            provisioned = provision.ensure_environment(resolved)
-            run_id = store.new_run_id()
+            provisioned = provision.ensure_environment(
+                resolved, force_docker=force_docker
+            )
+            resolved_run_id = store.resolve_run_id(run_id, overwrite=overwrite)
             wall_start = time.time()
             result = executor.run_test(
                 executor.RunRequest(
                     plan=Path(plan_path),
-                    run_id=run_id,
-                    workdir=resolved.runs / run_id,
+                    run_id=resolved_run_id,
+                    workdir=resolved.runs / resolved_run_id,
                     guardrails=_guardrails_from_dict(guardrails),
                     properties=dict(properties or {}),
                     generate_html_report=generate_html_report,
@@ -349,7 +670,7 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             )
             recorded = {
                 **result.to_dict(),
-                "run_id": run_id,
+                "run_id": resolved_run_id,
                 "created_at": wall_end,
                 "status": result.status,
                 "verdict": verdict,
@@ -357,8 +678,12 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 "window_end_ms": int(wall_end * 1000),
                 "provisioning": provisioned.to_dict(),
             }
-            store.record(run_id, recorded)
-            return {**result.to_dict(), "run_id": run_id, "provisioning": provisioned.to_dict()}
+            store.record(resolved_run_id, recorded)
+            return {
+                **result.to_dict(),
+                "run_id": resolved_run_id,
+                "provisioning": provisioned.to_dict(),
+            }
 
         return _guard(_run)
 
@@ -366,13 +691,16 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
     def discover_workload(
         plan_path: str,
         discovery: dict[str, Any] | None = None,
-        guardrails: dict[str, Any] | None = None,
+        guardrails: GuardrailInput | None = None,
+        run_id: str | None = None,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
         """Find a capacity knee by stepping concurrency via -Jperfsage.threads.
 
         Calls ensure_environment first. Each step reuses the same plan and overrides
         thread count/duration through JMeter properties. Returns DiscoveryOutcome
-        plus provisioning and a recorded run_id.
+        plus provisioning and a recorded run_id. Optional run_id must match
+        [A-Za-z0-9._-]{1,64}; collisions require overwrite=true.
         """
 
         def _run() -> dict[str, Any]:
@@ -384,7 +712,9 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             )
             guardrail_model = _guardrails_from_dict(guardrails)
             plan = Path(plan_path)
-            discovery_run_id = store.new_run_id("discover")
+            discovery_run_id = store.resolve_run_id(
+                run_id, overwrite=overwrite, prefix="discover"
+            )
             last_results_path: Path | None = None
 
             def step_runner(step_index: int, threads: int) -> executor.RunResult:
@@ -496,30 +826,29 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         slo_path: str | None = None,
         namespace: str | None = None,
         use_reveal: bool = False,
+        use_knee_results: bool = False,
     ) -> dict[str, Any]:
         """Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
 
         Use after analyze/evaluate. Optionally evaluates SLOs, SignalPilot, and Reveal.
+        For discovery runs, set use_knee_results=true to analyze/SLO the knee step
+        JTL when a knee exists (default remains the last step for compatibility).
         Returns verdict, written paths, and the report dict.
         """
 
         def _run() -> dict[str, Any]:
             recorded = store.get(run_id)
-            results_path_raw = recorded.get("results_path")
-            if not results_path_raw:
-                steps = recorded.get("steps") or []
-                if steps:
-                    last_step = int(steps[-1]["step"])
-                    candidate = resolved.runs / f"{run_id}-step-{last_step}" / "results.jtl"
-                    if candidate.is_file():
-                        results_path_raw = str(candidate)
-            if not results_path_raw:
+            # Ensure helper can resolve `{run_id}-step-N` paths.
+            recorded = {**recorded, "run_id": run_id}
+            results_path = _discovery_results_path(
+                recorded, paths=resolved, use_knee_results=use_knee_results
+            )
+            if results_path is None:
                 raise errors.AnalysisError(
                     attempted="compile report",
                     failure="run metadata has no results_path",
-                    values={"run_id": run_id},
+                    values={"run_id": run_id, "use_knee_results": use_knee_results},
                 )
-            results_path = Path(str(results_path_raw))
             summary = jtl.summarize(results_path)
             findings = bottlenecks.analyze(summary)
 

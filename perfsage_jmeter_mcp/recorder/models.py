@@ -4,6 +4,8 @@ import dataclasses
 from typing import Any
 from urllib.parse import urlsplit
 
+from perfsage_jmeter_mcp import errors
+
 
 @dataclasses.dataclass(frozen=True)
 class CapturedResponse:
@@ -22,12 +24,19 @@ class CapturedResponse:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> CapturedResponse:
-        return cls(
-            status=payload["status"],
-            headers=payload["headers"],
-            body=payload["body"],
-            mime_type=payload["mime_type"],
-        )
+        try:
+            return cls(
+                status=payload["status"],
+                headers=payload["headers"],
+                body=payload["body"],
+                mime_type=payload["mime_type"],
+            )
+        except KeyError as exc:
+            raise errors.RecordingError(
+                attempted="parse CapturedResponse",
+                failure="missing required field",
+                values={"field": str(exc).strip("'"), "required": "status,headers,body,mime_type"},
+            ) from exc
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,20 +89,32 @@ class CapturedRequest:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> CapturedRequest:
-        response_data = payload.get("response")
-        return cls(
-            index=payload["index"],
-            method=payload["method"],
-            url=payload["url"],
-            headers=payload["headers"],
-            query=payload["query"],
-            body=payload.get("body"),
-            mime_type=payload.get("mime_type"),
-            response=(
-                CapturedResponse.from_dict(response_data) if response_data is not None else None
-            ),
-            started_at=payload["started_at"],
-        )
+        try:
+            response_data = payload.get("response")
+            return cls(
+                index=payload["index"],
+                method=payload["method"],
+                url=payload["url"],
+                headers=payload["headers"],
+                query=payload["query"],
+                body=payload.get("body"),
+                mime_type=payload.get("mime_type"),
+                response=(
+                    CapturedResponse.from_dict(response_data)
+                    if response_data is not None
+                    else None
+                ),
+                started_at=payload["started_at"],
+            )
+        except KeyError as exc:
+            raise errors.RecordingError(
+                attempted="parse CapturedRequest",
+                failure="missing required field",
+                values={
+                    "field": str(exc).strip("'"),
+                    "required": "index,method,url,headers,query,started_at",
+                },
+            ) from exc
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,11 +135,18 @@ class Flow:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Flow:
-        return cls(
-            name=payload["name"],
-            source=payload["source"],
-            requests=tuple(CapturedRequest.from_dict(r) for r in payload["requests"]),
-        )
+        try:
+            return cls(
+                name=payload["name"],
+                source=payload["source"],
+                requests=tuple(CapturedRequest.from_dict(r) for r in payload["requests"]),
+            )
+        except KeyError as exc:
+            raise errors.RecordingError(
+                attempted="parse Flow",
+                failure="missing required field",
+                values={"field": str(exc).strip("'"), "required": "name,source,requests"},
+            ) from exc
 
     def filtered(self, predicate: Any) -> Flow:
         kept = tuple(r for r in self.requests if predicate(r))

@@ -62,8 +62,8 @@ def _compute_verdict(
 
     overall = summary.overall
     return (
-        f"PASS: p95 {overall.p95_ms} ms, p99 {overall.p99_ms} ms at "
-        f"{overall.throughput_rps} req/s over {overall.count} samples"
+        f"PASS: p95 {overall.p95_ms:.2f} ms, p99 {overall.p99_ms:.2f} ms at "
+        f"{overall.throughput_rps:.2f} req/s over {overall.count} samples"
     )
 
 
@@ -89,12 +89,30 @@ def build_report(
     )
 
 
+def _fmt(value: float) -> str:
+    return f"{value:.2f}"
+
+
 def _metrics_row(metrics: Metrics) -> str:
     return (
-        f"| {metrics.label} | {metrics.count} | {metrics.avg_ms} | "
-        f"{metrics.p50_ms} | {metrics.p90_ms} | {metrics.p95_ms} | {metrics.p99_ms} | "
-        f"{metrics.error_rate} | {metrics.throughput_rps} |"
+        f"| {metrics.label} | {metrics.count} | {_fmt(metrics.avg_ms)} | "
+        f"{_fmt(metrics.p50_ms)} | {_fmt(metrics.p90_ms)} | {_fmt(metrics.p95_ms)} | "
+        f"{_fmt(metrics.p99_ms)} | {_fmt(metrics.error_rate)} | {_fmt(metrics.throughput_rps)} |"
     )
+
+
+def _recommended_next_step(report: PerformanceReport) -> str:
+    if report.slo is not None and not report.slo.passed:
+        return "Tighten or investigate failing SLO labels, then re-run evaluate_slo / compile_report."
+    for finding in report.findings:
+        if finding.severity in {"critical", "high"}:
+            return (
+                f"Investigate {finding.severity} finding on {finding.label}, "
+                "then re-run analyze_results."
+            )
+    if report.discovery is not None and report.discovery.recommended is not None:
+        return "Apply the recommended workload from discovery and validate with run_test."
+    return "Keep this plan as a baseline; re-run after the next code or config change."
 
 
 def render_markdown(report: PerformanceReport) -> str:
@@ -169,7 +187,15 @@ def render_markdown(report: PerformanceReport) -> str:
             ]
         )
 
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            "## Recommended next step",
+            "",
+            _recommended_next_step(report),
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 

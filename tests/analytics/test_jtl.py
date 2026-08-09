@@ -153,3 +153,136 @@ def test_rolling_window_counts_consecutive_gateway_errors() -> None:
         )
 
     assert window.gateway_error_streak == 3
+
+
+_HEADER = (
+    "timeStamp,elapsed,label,responseCode,responseMessage,threadName,dataType,"
+    "success,failureMessage,bytes,sentBytes,grpThreads,allThreads,URL,Latency,"
+    "IdleTime,Connect\n"
+)
+
+
+def test_assertion_failure_rows_with_messy_messages_do_not_raise(tmp_path: Path) -> None:
+    """Assertion failures must not crash poll/summary with raw ValueError."""
+    messy = (
+        '1735689600000,100,GET /error,500,"Assertion failure",TG 1-1,text,false,'
+        '"Test failed: code expected to equal /\\n\\n****** received  : [[[5]]]00\\n\\n'
+        '****** comparison: [[[200]]]  ",1024,256,1,1,http://x/error,90,0,5\n'
+    )
+    # Unquoted failureMessage commas shift later columns into int fields (beta crash).
+    misaligned = (
+        "1735689601000,120,GET /error,500,Assertion failure,TG 1-1,text,false,"
+        "Test failed,****** received  : [[[5]]]00,comparison text,1,1,"
+        "http://x/error,90,0,5\n"
+    )
+    good = (
+        "1735689602000,80,GET /ok,200,OK,TG 1-1,text,true,,100,50,1,1,http://x/ok,70,0,5\n"
+    )
+    path = tmp_path / "assert_fail.jtl"
+    path.write_text(_HEADER + messy + misaligned + good)
+
+    samples = list(jtl.iter_samples(path))
+
+    assert len(samples) >= 1
+    assert all(isinstance(s.elapsed_ms, int) for s in samples)
+    summary = jtl.summarize(path)
+    assert summary.overall.count >= 1
+
+
+def test_truncated_labels_from_partial_jtl_rows_are_skipped(tmp_path: Path) -> None:
+    truncated = (
+        "1735689600000,100,GE,200,OK,TG 1-1,text,true,,100,50,1,1,http://x/,90,0,5\n"
+    )
+    empty_code = (
+        "1735689601000,80,POS,,OK,TG 1-1,text,true,,100,50,1,1,http://x/,70,0,5\n"
+    )
+    good = (
+        "1735689602000,80,GET /ok,200,OK,TG 1-1,text,true,,100,50,1,1,http://x/ok,70,0,5\n"
+    )
+    path = tmp_path / "truncated.jtl"
+    path.write_text(_HEADER + truncated + empty_code + good)
+
+    samples = list(jtl.iter_samples(path))
+
+    assert len(samples) == 1
+    assert samples[0].label == "GET /ok"
+
+
+def test_tail_samples_skips_truncated_labels(tmp_path: Path) -> None:
+    from perfsage_jmeter_mcp.runner import executor
+
+    truncated = (
+        "1735689600000,100,GE,,,TG 1-1,,true,,,,,,,90,0,5\n"
+    )
+    good = (
+        "1735689602000,80,GET /ok,200,OK,TG 1-1,text,true,,100,50,1,1,http://x/ok,70,0,5\n"
+    )
+    path = tmp_path / "truncated_tail.jtl"
+    path.write_text(_HEADER + truncated + good)
+
+    samples, _ = executor.tail_samples(path, 0)
+
+    assert len(samples) == 1
+    assert samples[0].label == "GET /ok"
+
+
+def test_transaction_controller_parent_rows_are_excluded_from_counts(tmp_path: Path) -> None:
+    """parent=false TC samples share the child label; analytics must count HTTP only."""
+    child = (
+        "1735689600000,100,GET /slow,200,OK,TG 1-1,text,true,,145,148,1,1,"
+        "http://host/slow,90,0,5\n"
+    )
+    parent = (
+        '1735689600000,100,GET /slow,200,'
+        '"Number of samples in transaction : 1, number of failing samples : 0",'
+        "TG 1-1,,true,,145,148,1,1,null,90,0,5\n"
+    )
+    path = tmp_path / "tc_parent.jtl"
+    path.write_text(_HEADER + child + parent)
+
+    # Without filtering, both rows parse as samples with the same label.
+    raw_rows = path.read_text().strip().splitlines()
+    assert len(raw_rows) == 3  # header + child + parent
+
+    samples = list(jtl.iter_samples(path))
+    summary = jtl.summarize(path)
+
+    assert len(samples) == 1
+    assert summary.overall.count == 1
+    assert summary.by_label[0].count == 1
+
+
+def test_real_docker_loadgen_jtl_matches_http_sample_count() -> None:
+    docker_jtl = (
+        Path(__file__).parents[2]
+        / ".beta-test"
+        / "perf"
+        / "artifacts"
+        / "docker-loadgen-run"
+        / "results.jtl"
+    )
+    if not docker_jtl.is_file():
+        pytest.skip("beta docker-loadgen JTL not present")
+
+    summary = jtl.summarize(docker_jtl)
+    assert summary.overall.count == 375
+
+
+def test_tail_samples_skips_misaligned_assertion_rows(tmp_path: Path) -> None:
+    from perfsage_jmeter_mcp.runner import executor
+
+    misaligned = (
+        "1735689601000,120,GET /error,500,Assertion failure,TG 1-1,text,false,"
+        "Test failed,****** received  : [[[5]]]00,comparison text,1,1,"
+        "http://x/error,90,0,5\n"
+    )
+    good = (
+        "1735689602000,80,GET /ok,200,OK,TG 1-1,text,true,,100,50,1,1,http://x/ok,70,0,5\n"
+    )
+    path = tmp_path / "assert_fail.jtl"
+    path.write_text(_HEADER + misaligned + good)
+
+    samples, _offset = executor.tail_samples(path, 0)
+
+    assert len(samples) == 1
+    assert samples[0].label == "GET /ok"

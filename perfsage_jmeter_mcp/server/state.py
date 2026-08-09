@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import Any
 
 from perfsage_jmeter_mcp import config, errors
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class RunStore:
@@ -16,11 +20,41 @@ class RunStore:
         self._paths = paths
         self._paths.runs.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def validate_run_id(run_id: str) -> str:
+        if not _RUN_ID_RE.fullmatch(run_id):
+            raise errors.ExecutionError(
+                attempted="validate run_id",
+                failure="run_id must match [A-Za-z0-9._-]{1,64}",
+                values={"run_id": run_id},
+            )
+        return run_id
+
+    def resolve_run_id(
+        self,
+        run_id: str | None,
+        *,
+        overwrite: bool = False,
+        prefix: str = "run",
+    ) -> str:
+        if run_id is None or run_id == "":
+            return self.new_run_id(prefix)
+        resolved = self.validate_run_id(run_id)
+        run_dir = self._paths.runs / resolved
+        if run_dir.exists() and not overwrite:
+            raise errors.ExecutionError(
+                attempted="allocate run_id",
+                failure="run_id already exists (pass overwrite=true to replace)",
+                values={"run_id": resolved, "path": str(run_dir)},
+            )
+        if run_dir.exists() and overwrite:
+            shutil.rmtree(run_dir)
+        return resolved
+
     def new_run_id(self, prefix: str = "run") -> str:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
         suffix = secrets.token_hex(2)
         return f"{prefix}-{stamp}-{suffix}"
-
     def record(self, run_id: str, payload: dict[str, Any]) -> Path:
         run_dir = self._paths.runs / run_id
         run_dir.mkdir(parents=True, exist_ok=True)

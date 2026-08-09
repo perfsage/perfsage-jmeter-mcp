@@ -69,6 +69,8 @@ Then say:
 
 That’s the whole onboarding.
 
+> **Fixture note:** `tests/recorder/fixtures/login_flow.har` targets `shop.perfsage.test`, which is **offline**. Use it to demo **correlation / JMX generation** only — not live `run_test` smoke. For runnable demos, import a HAR against a real host (for example JSONPlaceholder or your own staging URL).
+
 ---
 
 ## ✨ Why teams reach for this
@@ -105,7 +107,7 @@ That’s the whole onboarding.
 You:  Set up the performance environment.
 Agent: ensure_environment → ready=true, Java 21 + JMeter 5.6.3 under ~/.perfsage
 
-You:  Import tests/recorder/fixtures/login_flow.har and correlate it.
+You:  Import tests/recorder/fixtures/login_flow.har (correlation demo; host is offline) and correlate it.
 Agent: import_traffic → 4 app requests
        correlate_flow → csrf_token, token, cart_id, SESSION (cookie-managed)
 

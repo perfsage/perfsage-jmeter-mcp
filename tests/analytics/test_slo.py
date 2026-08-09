@@ -75,6 +75,40 @@ def test_no_definitions_passes_and_says_so() -> None:
     assert "no slo" in verdict.summary.lower()
 
 
+def test_latency_slos_skipped_when_unknown_host_dominates() -> None:
+    summary = jtl.ResultSummary(
+        overall=jtl.Metrics(
+            label="overall",
+            count=10,
+            errors=10,
+            error_rate=1.0,
+            avg_ms=0.0,
+            min_ms=0,
+            max_ms=0,
+            p50_ms=0.0,
+            p90_ms=0.0,
+            p95_ms=0.0,
+            p99_ms=0.0,
+            throughput_rps=0.0,
+            tail_ratio=0.0,
+            duration_seconds=1.0,
+        ),
+        by_label=(),
+        start_ms=0,
+        end_ms=1000,
+        error_codes={"Non HTTP response code: java.net.UnknownHostException": 10},
+    )
+    definitions = slo.parse_slo_properties(
+        "slo.global.p95=100\nslo.global.error_rate=0.01\n"
+    )
+
+    verdict = slo.evaluate(summary, definitions)
+    latency = [r for r in verdict.results if r.definition.metric == "p95"]
+
+    assert latency
+    assert "skip" in latency[0].message.lower() or "connectivity" in latency[0].message.lower()
+
+
 def test_verdict_is_json_serialisable() -> None:
     import json
 

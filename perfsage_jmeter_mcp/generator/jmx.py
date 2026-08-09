@@ -64,7 +64,9 @@ def _sampler_children(
     for extractor in extractors:
         children.append((_extractor_element(extractor), ()))
     if assert_status:
-        code = request.response.status if request.response is not None else 200
+        code = 200
+        if request.response is not None and 200 <= request.response.status < 300:
+            code = request.response.status
         children.append((elements.response_assertion([code]), ()))
     if think_time_ms > 0:
         children.append((elements.constant_timer(think_time_ms), ()))
@@ -107,6 +109,12 @@ def build_jmx(
     backend_listener: tuple[str, Mapping[str, str]] | None = None,
 ) -> str:
     profile.validate()
+    if len(flow) == 0:
+        raise errors.ScriptGenerationError(
+            attempted="build jmx",
+            failure="flow has no requests",
+            values={"flow_name": flow.name, "source": flow.source},
+        )
     plan_name = name if name is not None else flow.name
     by_source = _extractors_by_source(report)
 

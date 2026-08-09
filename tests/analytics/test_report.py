@@ -78,6 +78,52 @@ def test_markdown_leads_with_the_verdict() -> None:
     assert lines[1].startswith(("PASS", "WARN", "FAIL", "**PASS", "**WARN", "**FAIL"))
 
 
+def test_markdown_includes_recommended_next_step() -> None:
+    markdown = report.render_markdown(_report())
+
+    assert "Recommended next step" in markdown
+
+
+def test_user_facing_metrics_are_rounded() -> None:
+    clean = jtl.ResultSummary(
+        overall=jtl.Metrics(
+            label="overall",
+            count=3,
+            errors=0,
+            error_rate=0.333333333,
+            avg_ms=103.729999999999,
+            min_ms=10,
+            max_ms=300,
+            p50_ms=100.0,
+            p90_ms=180.0,
+            p95_ms=859.9999999999966,
+            p99_ms=280.0,
+            throughput_rps=12.345678,
+            tail_ratio=2.8,
+            duration_seconds=2.0,
+        ),
+        by_label=(),
+        start_ms=0,
+        end_ms=2000,
+        error_codes={},
+    )
+    built = report.build_report(
+        run_id="round",
+        summary=clean,
+        slo=None,
+        findings=(),
+        kubernetes=None,
+        reveal=None,
+        discovery=None,
+    )
+    payload = built.to_dict()["summary"]["overall"]
+
+    assert payload["avg_ms"] == 103.73
+    assert payload["p95_ms"] == 860.0
+    assert payload["error_rate"] == 0.33
+    assert "859.999999" not in built.verdict
+
+
 def test_markdown_reports_the_full_percentile_set() -> None:
     markdown = report.render_markdown(_report())
 

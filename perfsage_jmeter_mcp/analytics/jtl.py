@@ -48,17 +48,17 @@ class Metrics:
             "label": self.label,
             "count": self.count,
             "errors": self.errors,
-            "error_rate": self.error_rate,
-            "avg_ms": self.avg_ms,
+            "error_rate": round(self.error_rate, 2),
+            "avg_ms": round(self.avg_ms, 2),
             "min_ms": self.min_ms,
             "max_ms": self.max_ms,
-            "p50_ms": self.p50_ms,
-            "p90_ms": self.p90_ms,
-            "p95_ms": self.p95_ms,
-            "p99_ms": self.p99_ms,
-            "throughput_rps": self.throughput_rps,
-            "tail_ratio": self.tail_ratio,
-            "duration_seconds": self.duration_seconds,
+            "p50_ms": round(self.p50_ms, 2),
+            "p90_ms": round(self.p90_ms, 2),
+            "p95_ms": round(self.p95_ms, 2),
+            "p99_ms": round(self.p99_ms, 2),
+            "throughput_rps": round(self.throughput_rps, 2),
+            "tail_ratio": round(self.tail_ratio, 2),
+            "duration_seconds": round(self.duration_seconds, 2),
         }
 
 
@@ -130,7 +130,9 @@ def iter_samples(path: Path) -> Iterator[Sample]:
                 values={"missing": ",".join(missing), "path": str(path)},
             )
         for row in reader:
-            yield _sample_from_row(row)
+            sample = _sample_from_row(row)
+            if sample is not None:
+                yield sample
 
 
 def summarize(path: Path) -> ResultSummary:
@@ -217,18 +219,91 @@ class RollingWindow:
         return streak
 
 
-def _sample_from_row(row: dict[str, str | None]) -> Sample:
-    success_raw = (row.get("success") or "").strip().lower()
-    return Sample(
-        timestamp_ms=int(row["timeStamp"] or 0),
-        elapsed_ms=int(row["elapsed"] or 0),
-        label=row.get("label") or "",
-        response_code=row.get("responseCode") or "",
-        success=success_raw == "true",
-        thread_count=int(row.get("allThreads") or 0),
-        latency_ms=int(row.get("Latency") or 0),
-        bytes_received=int(row.get("bytes") or 0),
-    )
+def _parse_int(value: str | None, *, default: int = 0) -> int:
+    text = (value or "").strip()
+    if not text:
+        return default
+    return int(text)
+
+
+def _is_transaction_parent_row(row: dict[str, str | None]) -> bool:
+    """Detect TransactionController parent samples (parent=false dual-write)."""
+    message = row.get("responseMessage") or ""
+    if message.startswith("Number of samples in transaction"):
+        return True
+    url = (row.get("URL") or "").strip()
+    data_type = (row.get("dataType") or "").strip()
+    return url in {"", "null"} and data_type == ""
+
+
+_TRUNCATED_LABELS = frozenset(
+    {
+        "g",
+        "ge",
+        "po",
+        "pos",
+        "pu",
+        "de",
+        "del",
+        "dele",
+        "delet",
+        "pa",
+        "pat",
+        "patc",
+        "he",
+        "hea",
+        "op",
+        "opt",
+        "opti",
+        "optio",
+        "option",
+    }
+)
+
+
+def _is_truncated_sample_row(row: dict[str, str | None]) -> bool:
+    """Detect mid-write abort rows (e.g. label ``GE``, empty responseCode)."""
+    label = (row.get("label") or "").strip()
+    if not label:
+        return True
+    if label.lower() in _TRUNCATED_LABELS:
+        return True
+    # Incomplete sampler names like "GE" / "POS" without a path separator.
+    if " " not in label and label.upper() in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+        # Bare method with no path is unusual for generated plans; treat as truncated
+        # when responseCode is also empty (common abort signature).
+        if not (row.get("responseCode") or "").strip():
+            return True
+    return False
+
+
+def _sample_from_row(row: dict[str, str | None]) -> Sample | None:
+    """Build a Sample from a CSV row, or None when unusable / TC parent.
+
+    Assertion-failure JTLs can emit unquoted commas inside failureMessage,
+    shifting numeric columns. Skip those rows instead of raising ValueError.
+    TransactionController parent=false rows share the child label and would
+    double-count vs JMeter's summariser — exclude them from analytics.
+    Partial/truncated abort rows (label ``GE``) are skipped.
+    """
+    if _is_transaction_parent_row(row):
+        return None
+    if _is_truncated_sample_row(row):
+        return None
+    try:
+        success_raw = (row.get("success") or "").strip().lower()
+        return Sample(
+            timestamp_ms=_parse_int(row.get("timeStamp")),
+            elapsed_ms=_parse_int(row.get("elapsed")),
+            label=row.get("label") or "",
+            response_code=row.get("responseCode") or "",
+            success=success_raw == "true",
+            thread_count=_parse_int(row.get("allThreads")),
+            latency_ms=_parse_int(row.get("Latency")),
+            bytes_received=_parse_int(row.get("bytes")),
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _metrics_for(label: str, samples: Sequence[Sample], duration_seconds: float) -> Metrics:

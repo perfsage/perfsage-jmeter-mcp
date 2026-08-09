@@ -5,7 +5,9 @@ import sys
 import time
 from pathlib import Path
 
-from perfsage_jmeter_mcp import config
+import pytest
+
+from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.runner import executor, guardrails
 
@@ -103,6 +105,30 @@ def _request(tmp_path: Path, **overrides: object) -> executor.RunRequest:
     return executor.RunRequest(**defaults)  # type: ignore[arg-type]
 
 
+def test_missing_plan_raises_execution_error_before_launch(tmp_path: Path) -> None:
+    request = _request(tmp_path, plan=tmp_path / "missing.jmx")
+    (tmp_path / "plan.jmx").unlink(missing_ok=True)
+
+    launched = False
+
+    def launcher(argv: list[str], cwd: Path, env: dict[str, str]) -> executor.ProcessHandle:
+        nonlocal launched
+        launched = True
+        raise AssertionError("launcher must not run for missing plan")
+
+    with pytest.raises(errors.ExecutionError) as excinfo:
+        executor.run_test(
+            request,
+            provision=_provision_result(tmp_path),
+            paths=config.PerfSagePaths.for_root(tmp_path),
+            launcher=launcher,
+            poll_interval=0,
+        )
+
+    assert launched is False
+    assert "missing.jmx" in str(excinfo.value)
+
+
 def test_successful_run_summarises_the_results(tmp_path: Path) -> None:
     request = _request(tmp_path)
     rows = [_row(index) for index in range(10)]
@@ -151,6 +177,25 @@ def test_java_home_is_set_for_the_child_process_only(tmp_path: Path) -> None:
     import os
 
     assert os.environ.get("JAVA_HOME") != env["JAVA_HOME"] or "JAVA_HOME" not in os.environ
+
+
+def test_html_report_is_null_when_directory_was_not_generated(tmp_path: Path) -> None:
+    request = _request(tmp_path, generate_html_report=True)
+    rows = [_row(0)]
+
+    def launcher(argv: list[str], cwd: Path, env: dict[str, str]) -> executor.ProcessHandle:
+        return FakeProcess(tmp_path / "runs" / "run-1" / "results.jtl", rows)
+
+    result = executor.run_test(
+        request,
+        provision=_provision_result(tmp_path),
+        paths=config.PerfSagePaths.for_root(tmp_path),
+        launcher=launcher,
+        poll_interval=0,
+    )
+
+    assert result.html_report is None
+    assert result.to_dict()["html_report"] is None
 
 
 def test_guardrail_breach_terminates_the_process_and_reports_the_rule(tmp_path: Path) -> None:

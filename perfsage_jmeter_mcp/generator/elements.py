@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+from urllib.parse import parse_qsl, urlsplit
 
 from perfsage_jmeter_mcp.correlator.engine import Extractor
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
@@ -261,17 +262,23 @@ def http_sampler(request: CapturedRequest) -> ET.Element:
         testclass="HTTPSamplerProxy",
         testname=request.name,
     )
+    query = dict(request.query)
+    if not query:
+        query = {
+            name: value
+            for name, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
+        }
     # postBodyRaw concatenates ALL Argument values into the entity body, so
     # named query args must live on the path — not as Argument siblings.
     if request.body is not None:
         _bool_prop(el, "HTTPSampler.postBodyRaw", True)
         el.append(_http_arguments(raw_body=request.body))
         path = request.path
-        if request.query:
-            qs = "&".join(f"{name}={value}" for name, value in request.query.items())
+        if query:
+            qs = "&".join(f"{name}={value}" for name, value in query.items())
             path = f"{path}?{qs}"
     else:
-        el.append(_http_arguments(query=request.query))
+        el.append(_http_arguments(query=query))
         path = request.path
     _string_prop(el, "HTTPSampler.domain", request.host)
     _string_prop(el, "HTTPSampler.port", str(request.port))

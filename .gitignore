@@ -21,3 +21,6 @@ jmeter.log
 # local README preview renders
 assets/readme/*-900.png
 assets/readme/hero-f*.png
+
+# local beta-test artifacts
+.beta-test/

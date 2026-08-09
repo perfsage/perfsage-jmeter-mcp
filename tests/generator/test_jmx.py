@@ -28,6 +28,59 @@ def _document() -> ET.Element:
     return ET.fromstring(xml)
 
 
+def test_empty_flow_raises_script_generation_error() -> None:
+    from perfsage_jmeter_mcp.recorder.models import Flow
+
+    empty = Flow(name="empty", source="har", requests=())
+    report = engine.correlate(empty)
+
+    with pytest.raises(errors.ScriptGenerationError) as excinfo:
+        build_jmx(empty, report, WorkloadProfile.fixed(threads=1, duration_seconds=10))
+
+    assert "empty" in str(excinfo.value).lower() or "0" in str(excinfo.value)
+
+
+def test_response_assertion_defaults_to_2xx_not_recorded_5xx() -> None:
+    from perfsage_jmeter_mcp.recorder.models import (
+        CapturedRequest,
+        CapturedResponse,
+        Flow,
+    )
+
+    flow = Flow(
+        name="err",
+        source="har",
+        requests=(
+            CapturedRequest(
+                index=0,
+                method="GET",
+                url="https://example.test/error",
+                headers={},
+                query={},
+                body=None,
+                mime_type=None,
+                response=CapturedResponse(
+                    status=500, headers={}, body="err", mime_type="text/plain"
+                ),
+                started_at=0.0,
+            ),
+        ),
+    )
+    report = engine.correlate(flow)
+    root = ET.fromstring(
+        build_jmx(flow, report, WorkloadProfile.fixed(threads=1, duration_seconds=5))
+    )
+    assertion_strings = [
+        el.text
+        for el in root.findall(".//ResponseAssertion/collectionProp/stringProp")
+    ]
+
+    assert "500" not in assertion_strings
+    assert any(text is not None and text.startswith("2") for text in assertion_strings) or any(
+        text == "200" for text in assertion_strings
+    )
+
+
 def test_document_declares_the_pinned_jmeter_version() -> None:
     flow = har.load_har(FIXTURE)
     xml = build_jmx(
