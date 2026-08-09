@@ -11,17 +11,14 @@ from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedRespons
 
 _MIN_VALUE_LEN = 4
 _BOUNDARY_CONTEXT = 20
+# Path-segment reuse alone justifies promoting short shape-static ids (e.g. cart
+# "c-9931"). Query/header/body reuse of the same shapes must not be promoted by
+# field-name heuristics — those stay as suggestions unless classify() already
+# scores them at/above the floor.
 _PATH_SEGMENT_FLOOR = 0.7
 
-# Field / attribute names that look dynamic even when the value shape is weak
-# (e.g. short cart ids like "c-9931"). Used only as a confidence boost after a
-# structural reuse is confirmed — never to invent candidates on its own.
-_RE_DYNAMIC_NAME = re.compile(
-    r"(?i)(^|_)(id|token|csrf|nonce|session|sid|auth|jwt|key)(_|$)|_id$"
-)
 # Names that look like timestamps / dates even when classify() scores them opaque.
 _RE_TIME_NAME = re.compile(r"(?i)(date|time|timestamp|expires|created|updated|modified)")
-
 _RE_HTML_NAME_VALUE = re.compile(
     r'name="([^"]+)"\s+value="([^"]*)"',
     re.IGNORECASE,
@@ -323,18 +320,16 @@ def _score_confidence(
     if _RE_TIME_NAME.search(suggested_name) and kind == signatures.KIND_OPAQUE:
         return signatures.KIND_STATIC, 0.0
 
+    # Path reuse may raise confidence, but kind stays the shape classification
+    # (static stays static — boost is structural evidence, not a new kind).
     if any(loc == "path" for loc in locations):
         confidence = max(confidence, _PATH_SEGMENT_FLOOR)
-
-    if _RE_DYNAMIC_NAME.search(suggested_name):
-        confidence = max(confidence, 0.65)
 
     # Structurally reused unknowns still surface as low-confidence suggestions.
     if confidence == 0.0 and kind == signatures.KIND_STATIC and locations:
         return kind, 0.4
 
     return kind, confidence
-
 
 def _allocate_name(base: str, used: dict[str, int]) -> str:
     count = used.get(base, 0) + 1

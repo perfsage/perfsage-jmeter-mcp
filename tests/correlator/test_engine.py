@@ -4,12 +4,62 @@ from pathlib import Path
 
 from perfsage_jmeter_mcp.correlator import engine
 from perfsage_jmeter_mcp.recorder import har
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
 
 FIXTURE = Path(__file__).parents[1] / "recorder" / "fixtures" / "login_flow.har"
 
 
 def _report() -> engine.CorrelationReport:
     return engine.correlate(har.load_har(FIXTURE))
+
+
+def test_shape_static_id_reused_only_in_query_stays_out_of_correlations() -> None:
+    """Name match alone must not promote shape-static values reused only in query."""
+    flow = Flow(
+        name="order_query",
+        source="synthetic",
+        requests=(
+            CapturedRequest(
+                index=0,
+                method="POST",
+                url="https://shop.perfsage.test/api/orders",
+                headers={},
+                query={},
+                body=None,
+                mime_type=None,
+                response=CapturedResponse(
+                    status=201,
+                    headers={"Content-Type": "application/json"},
+                    body='{"order_id":"o-99"}',
+                    mime_type="application/json",
+                ),
+                started_at=0.0,
+            ),
+            CapturedRequest(
+                index=1,
+                method="GET",
+                url="https://shop.perfsage.test/api/orders/status?order_id=o-99",
+                headers={},
+                query={"order_id": "o-99"},
+                body=None,
+                mime_type=None,
+                response=CapturedResponse(
+                    status=200,
+                    headers={"Content-Type": "application/json"},
+                    body='{"status":"ok"}',
+                    mime_type="application/json",
+                ),
+                started_at=1.0,
+            ),
+        ),
+    )
+    report = engine.correlate(flow)
+
+    assert all(c.variable != "order_id" for c in report.correlations)
+    suggestion = next((s for s in report.suggestions if s.variable == "order_id"), None)
+    assert suggestion is not None
+    assert suggestion.value == "o-99"
+    assert suggestion.confidence < 0.6
 
 
 def test_csrf_token_from_html_is_correlated_with_a_regex_extractor() -> None:
