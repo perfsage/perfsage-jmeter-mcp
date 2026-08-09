@@ -125,6 +125,24 @@ def _extract_tar(archive: Path, destination: Path, dest_resolved: Path) -> Path:
                     failure="archive entry escapes the destination directory",
                     values={"entry": member.name},
                 )
+            if member.issym():
+                # Symlink target is resolved relative to the symlink's own directory.
+                link_resolved = (target.parent / member.linkname).resolve()
+                if not link_resolved.is_relative_to(dest_resolved):
+                    raise errors.ProvisioningError(
+                        attempted="extract archive",
+                        failure="archive symlink target escapes the destination directory",
+                        values={"entry": member.name, "linkname": member.linkname},
+                    )
+            elif member.islnk():
+                # Hardlink target is resolved relative to the extraction root.
+                link_resolved = (destination / member.linkname).resolve()
+                if not link_resolved.is_relative_to(dest_resolved):
+                    raise errors.ProvisioningError(
+                        attempted="extract archive",
+                        failure="archive hardlink target escapes the destination directory",
+                        values={"entry": member.name, "linkname": member.linkname},
+                    )
             names.append(member.name)
         _extractall_tar(tar, destination)
     top = _top_level_dir(names)
