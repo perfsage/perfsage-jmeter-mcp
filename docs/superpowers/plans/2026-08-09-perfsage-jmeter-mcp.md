@@ -274,7 +274,7 @@ git commit -m "feat: scaffold perfsage-jmeter-mcp package with config and error 
 - Create: `tests/env/test_detect.py`
 
 **Interfaces:**
-- Consumes: `config.PerfSagePaths`, `config.SUPPORTED_JAVA_RANGE`, `config.JMETER_VERSION`, `config.REQUIRED_PLUGINS`, `errors.PerfSageEnvironmentError`.
+- Consumes: `config.PerfSagePaths`, `config.SUPPORTED_JAVA_RANGE`, `config.JMETER_VERSION`, `config.REQUIRED_PLUGINS`. Detection is read-only and reports unmet conditions through `EnvironmentReport.problems`; it raises nothing. Provisioning failures are Task 3's `ProvisioningError`.
 - Produces (all in `env.detect`):
   - `@dataclass(frozen=True) HostPlatform` with `system: str` (`"darwin"|"linux"|"windows"`), `arch: str` (`"x64"|"aarch64"`); `HostPlatform.current() -> HostPlatform`.
   - `parse_java_major(version_output: str) -> int | None` — parses the stderr text of `java -version` for both `1.8.0_392` and `21.0.4` forms.
