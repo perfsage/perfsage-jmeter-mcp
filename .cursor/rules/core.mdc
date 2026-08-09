@@ -5,104 +5,49 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 # perfsage-jmeter-mcp: Core Rules
 
 ## Package
-- Package name: `perfsage-jmeter-mcp`, import name: `perfsage_jmeter_mcp`, CLI: `perfsage-jmeter-mcp`
-- Min Python: 3.10; use `uv run --python 3.12 --extra dev` for all local commands
-- Build backend: hatchling; `readme = "README.md"` must exist or hatchling fails
+- Package: `perfsage-jmeter-mcp`, import `perfsage_jmeter_mcp`, CLI `perfsage-jmeter-mcp`
+- Min Python 3.10; local cmds: `uv run --python 3.12 --extra dev`; hatchling needs `README.md`
 
 ## Code Style
-- `from __future__ import annotations` at top of every module
-- Type hints on every public function; mypy strict mode must pass
-- ruff line-length 100; select E, F, I, UP, B, SIM, RUF
-- `filterwarnings = ["error"]` — zero warnings in test suite
+- `from __future__ import annotations`; type hints; mypy strict; ruff E,F,I,UP,B,SIM,RUF (line 100)
+- `filterwarnings = ["error"]` — zero warnings in tests
 
 ## Architecture
-- `config.py`: paths + pinned constants only (no logic)
-- `errors.py`: exception hierarchy only
-- `PerfSagePaths`: frozen dataclass with `root` field; sub-paths as @property; never drift
-- All errors inherit `PerfSageError`; message format: `"{attempted}: {failure} (k=v, ...)"`, omit parens when values empty
+- `config.py`: paths + pinned constants only; `errors.py`: hierarchy only
+- `PerfSagePaths`: frozen `root` + `@property` sub-paths; never drift
+- Errors: `PerfSageError` subclasses; `"{attempted}: {failure} (k=v, ...)"` (omit parens if empty)
 
-## Pinned Versions
-- JMeter: 5.6.3, dir name: apache-jmeter-5.6.3
-- JDK feature: 21, accepted range: 17-21 (range(17, 22))
-- Plugins: jpgc-casutg, jpgc-tst, jpgc-json, jpgc-cmn, jpgc-dummy
+## Pins / Paths / Guardrails
+- JMeter 5.6.3 (`apache-jmeter-5.6.3`); JDK feature 21 (accept 17–21); plugins jpgc-casutg/tst/json/cmn/dummy
+- Root `~/.perfsage/{jdk,jmeter,plugins,runs,cache}`; managed java/jmeter under `current` / `JMETER_DIR_NAME`
+- Defaults: error rate 0.05, P95 5000 ms, gateway streak 20
 
-## Guardrail Defaults
-- Error rate: 0.05, P95 ceiling: 5000 ms, gateway-error streak: 20
-
-## Managed Paths
-- Root: ~/.perfsage/{jdk,jmeter,plugins,runs,cache}
-- Managed Java: `paths.jdk / "current" / "bin" / "java"`
-- Managed JMeter: `paths.jmeter / config.JMETER_DIR_NAME / "bin" / "jmeter"`
-
-## env.detect Conventions
-- Detection is read-only; preference order: managed → env-var (JAVA_HOME/JMETER_HOME) → PATH
-- `CommandRunner: TypeAlias = Callable[[list[str]], tuple[int, str, str]]` — injected for tests
-- `detect_environment(paths, runner=None, env=None)` — `env=None` defaults to `os.environ`
-- `to_dict()` is hand-written (not `dataclasses.asdict`) to keep mypy strict clean
-- Plugin stem matching: strip `jpgc-` prefix from plugin id, check `stem in jar_name.lower()`
-- `ready = java.supported and jmeter.supported and not bool(plugins.missing)`
-
-## env.provision Conventions
-- `ProvisionAction(component, action, detail)` — frozen dataclass; action ∈ {already_satisfied,installed,repaired,fallback,failed}
-- `ProvisionResult(report, actions, ready, execution_mode)` — frozen dataclass with `to_dict()`
-- `ensure_environment` never raises for unprovisionable host; only raises on programmer error
-- Order: detect → java → jmeter → re-detect → plugins → re-detect → docker-fallback
-- Idempotent: if file exists and non-empty, download is skipped
-- Temurin archive for macOS unpacks to `<root>/Contents/Home`; `java_home_of(extracted)` handles this
-- Managed JDK installed to `paths.jdk / "temurin-21"`, symlinked to `paths.jdk / "current"`
-- `jpgc-cmn` is NOT in the JMeter Plugins Manager 1.10 repo; plugin step will fail in real installs
-
-## env.downloader Conventions
-- `Fetcher = Callable[[str, Path], None]`; default streams via httpx with 120s timeout
-- `extract` validates all entries via `Path.is_relative_to(dest_resolved)` before extracting
-- `verify_checksum` accepts ASF-style `"<hash>  <filename>"` strings, compares lowercase
-- `tarfile.extractall` needs `filter="data"` on Python 3.12+ to avoid DeprecationWarning as error
+## env Conventions
+- detect read-only: managed → JAVA_HOME/JMETER_HOME → PATH; inject `CommandRunner`; hand-written `to_dict()`
+- Plugin stem: strip `jpgc-`, match `stem in jar_name.lower()`; `ready` = java+jmeter supported and no missing plugins
+- provision order: detect→java→jmeter→redetect→plugins→redetect→docker; never raise for unprovisionable host
+- Temurin macOS → `<root>/Contents/Home`; managed JDK `temurin-21`→`current`; `jpgc-cmn` missing from PM 1.10
+- downloader: httpx Fetcher 120s; path-traversal check; ASF checksum lowercase; `tarfile.extractall(filter="data")` on 3.12+
 
 ## recorder Conventions
-- `CapturedResponse`, `CapturedRequest`, `Flow` — frozen dataclasses; `to_dict()` hand-written (no tuples in output), `from_dict()` class methods for round-trip
-- `CapturedRequest` derived properties (`scheme`, `host`, `port`, `path`, `name`) via `urllib.parse.urlsplit`; `port` defaults: https→443, http→80
-- HAR timestamps: replace trailing `Z` with `+00:00` before `datetime.fromisoformat` (3.10 compat)
-- `Flow.filtered(predicate)` re-indexes remaining requests via `dataclasses.replace`
-- `STATIC_EXTENSIONS`: 17 extensions; `ANALYTICS_HOST_FRAGMENTS`: 9 vendor fragments; `/static/` path segment also triggers static filter
-- `parse_har` raises `RecordingError(attempted="parse HAR document", failure="missing 'log' key", values={"top_level_keys": ...})` on missing `log`
-- `load_har` raises `RecordingError` for missing file or invalid JSON; `name` defaults to `path.stem`
-- HAR fixture at `tests/recorder/fixtures/login_flow.har` — 5 entries, exact tokens used by Tasks 5/7/8
-- `openapi.py`: `parse_openapi`/`load_openapi`; preserves server base-path — `servers[].url` of `https://host/v1` + OAS path `/pets` → URL `https://host/v1/pets`, name `GET /v1/pets`; trailing slash stripped via `parsed.path.rstrip("/")`; `urljoin` NOT used (it drops the server path)
-- `openapi.py`: method rank `GET=0,POST=1,PUT=2,PATCH=3,DELETE=4,HEAD=5,OPTIONS=6`; non-HTTP keys (`parameters`, `summary`, `$ref`) skipped; path params `{x}` → `${x}`; `started_at` = float(index)
-- `openapi.py`: path-level `parameters` merged into each operation via `_merge_parameters(path_params, op_params)` — op entries override by `(name,in)`, new op entries appended; never replace wholesale
-- `openapi.py`: body fallback: `example` → `schema.example` → `schema.properties` (default or `${field}`) → `(None, "application/json")` when no structural info available
-- `postman.py`: `parse_postman`/`load_postman`; Postman `{{var}}` → JMeter `${var}`; depth-first folder walk via nested `collect` closure with `nonlocal index`; URL may be string or object with `raw`; `"disabled": true` headers skipped; `name` defaults to `info.name`
-- `parse_openapi` raises `RecordingError(attempted="parse OpenAPI document", failure="no base url available")` when neither `servers` nor `base_url` supplied
+- Frozen `CapturedResponse`/`CapturedRequest`/`Flow`; hand-written `to_dict()`/`from_dict()`; HAR `Z`→`+00:00`
+- OpenAPI: preserve server base-path (no `urljoin`); method rank GET…OPTIONS; merge path params by `(name,in)`
+- Postman: `{{var}}`→`${var}`; depth-first folders; skip disabled headers; fixture `login_flow.har` (5 entries)
 
-## correlator.signatures Conventions
-- `ValueSignature(kind, confidence)` — frozen dataclass; seven KIND_* constants
-- Classification is first-match-wins: uuid → jwt → hex → base64 → opaque → numeric_id → static
-- `_RE_BASE64` uses full standard + url-safe charset (`[A-Za-z0-9+/\-_=]+`); path-like strings filtered by `_path_like()`
-- Opaque guard: length ≥ 12, letters+digits, no whitespace/`/`/`%NN`; `CONFIDENCE_FLOOR = 0.6`
-- Known limitation: std-base64 with `/`, no `+`/`=`, all segments ≤ 16 → static (false negative)
-
-## correlator.engine Conventions
-- `Extractor`/`Correlation`/`CorrelationReport` frozen dataclasses; `to_dict()` hand-written (tuples→lists)
-- `correlate(flow, *, floor=CONFIDENCE_FLOOR)`; earliest response wins; values < 4 chars skipped
-- Set-Cookie → `cookie_managed` (no extractor); JSON → JSONPath; HTML `name=` → regex; else boundary (20 chars)
-- Substring safety: whole query/header/JSON-string/path-segment, or `Bearer <value>` — never arbitrary substring
-- Confidence: `signatures.classify` + path-segment boost (≥0.7); no dynamic-name boost (shape-static `*_id` in query/header/body stays suggestion); `<floor` → suggestions
-- Fixture `cart_id`=`c-9931` is shape-static; path-segment floor alone puts it in correlations (required by Task 7/8 tests)
-- `apply(flow, report)` rewrites correlations only, longest value first, into `${variable}`
+## correlator Conventions
+- First-match kinds: uuid→jwt→hex→base64→opaque→numeric_id→static; `CONFIDENCE_FLOOR=0.6`
+- `correlate`: earliest response wins; Set-Cookie→cookie_managed; JSON→JSONPath; HTML name→regex; else boundary
+- Path-segment boost ≥0.7; no dynamic-name boost; `cart_id=c-9931` stays correlation via path floor; `apply` longest-first
 
 ## generator Conventions
-- `WorkloadProfile` frozen dataclass; strategies `fixed`/`ramp`/`stress`; `validate()` raises `ScriptGenerationError` for non-positive threads/duration; hand-written `to_dict()`/`from_dict()`
-- JMeter XML sibling-`hashTree` via `_append(parent, element, children)`; every element has `guiclass`/`testclass`/`testname`/`enabled="true"`
-- `build_jmx` emits `jmeterTestPlan` with `jmeter="5.6.3"`; stock `ThreadGroup`+scheduler for fixed/ramp; `kg.apc.jmeter.threads.SteppingThreadGroup` for stress
-- Extractors attach under source sampler (`JSONPostProcessor`/`RegexExtractor`/`BoundaryExtractor`); CookieManager when `report.cookie_managed` non-empty; ResponseAssertion equals (test_type=8) by default
-- Unknown extractor kind → `ScriptGenerationError(attempted=..., failure=..., values={"kind": ...})` (never bare `ValueError`)
-- `http_sampler` with body: `postBodyRaw` + only unnamed body arg; query goes on `HTTPSampler.path` (`/path?k=v`) — never named Argument siblings (JMeter concatenates all Argument values into the entity body under postBodyRaw). Without body: named query Arguments as before (GET/DELETE/OPTIONS)
-- `${__P(perfsage.threads|duration)}` is Task 15, not Task 8
+- `WorkloadProfile` fixed/ramp/stress; sibling-`hashTree`; SteppingThreadGroup for stress
+- Body: `postBodyRaw` + unnamed body; query on `HTTPSampler.path` (never named Arguments under postBodyRaw)
 
-## TDD
-- Write failing test first, observe RED, then implement minimum code for GREEN
-- Run full suite before every commit
+## analytics Conventions
+- Streaming CSV JTL (`DictReader`); required `timeStamp`/`elapsed`/`label`/`success`; `thread_count`←`allThreads`
+- `percentile`: `rank=fraction*(n-1)` linear interpolate; `duration` fallback 1.0; `tail_ratio=p99/p50` (0 if p50=0)
+- Overall label `"overall"`; always expose p95+p99; `RollingWindow` deque vs newest; gateway streak 502/503/504
 
-## Git
-- Branch: feat/perfsage-jmeter-mcp
-- Commit style: Conventional Commits (`feat:`, `fix:`, `chore:`, etc.)
+## TDD / Git
+- RED then GREEN; full suite before commit
+- Branch `feat/perfsage-jmeter-mcp`; Conventional Commits
