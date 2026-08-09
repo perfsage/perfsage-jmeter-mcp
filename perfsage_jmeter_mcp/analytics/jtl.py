@@ -272,9 +272,7 @@ def _is_truncated_sample_row(row: dict[str, str | None]) -> bool:
     methods = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
     bare_method = " " not in label and label.upper() in methods
     empty_code = not (row.get("responseCode") or "").strip()
-    if bare_method and empty_code:
-        return True
-    return False
+    return bool(bare_method and empty_code)
 
 
 def _sample_from_row(row: dict[str, str | None]) -> Sample | None:
