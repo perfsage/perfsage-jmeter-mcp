@@ -14,7 +14,7 @@
 - Package name `perfsage-jmeter-mcp`, import name `perfsage_jmeter_mcp`, CLI entry point `perfsage-jmeter-mcp`.
 - Apache JMeter target version is exactly `5.6.3`. Java target is Temurin JDK `21`; an existing Java is accepted only when its major version is in the inclusive range 17-21.
 - All managed artifacts live under `~/.perfsage/` (`jdk/`, `jmeter/`, `plugins/`, `runs/`, `cache/`). Never write outside this directory or the caller-supplied working directory. Never modify shell profiles, `JAVA_HOME`, or system package state.
-- Required JMeter plugin set: `jpgc-casutg`, `jpgc-tst`, `jpgc-json`, `jpgc-cmn`, `jpgc-dummy`.
+- Required JMeter plugin set: `jpgc-casutg`, `jpgc-tst`, `jpgc-json`, `jpgc-dummy`, `perfsage-slo-reporter`. Verified against the live JMeter Plugins Manager 1.10 repository: `jpgc-cmn` is NOT an installable plugin id (the common library jar arrives transitively with `jpgc-casutg`), and `perfsage-slo-reporter` 0.1.0 is published there, so the PerfSage SLO Reporter is provisioned by default and the generator's Backend Listener can rely on it.
 - Default guardrails: error rate `0.05`, p95 ceiling `5000` ms, consecutive gateway-error threshold `20`.
 - Every latency figure reported anywhere must include p95 and p99. An average alone is never a valid report field.
 - Errors raise `PerfSageError` subclasses whose message states what was attempted, what failed, and the relevant values. No silent fallbacks: a fallback (for example Docker execution) must be recorded in the returned payload.
@@ -40,7 +40,7 @@
 - Consumes: nothing.
 - Produces:
   - `perfsage_jmeter_mcp.config.PerfSagePaths` — frozen dataclass with fields `root: Path`, `jdk: Path`, `jmeter: Path`, `plugins: Path`, `runs: Path`, `cache: Path`; classmethod `default() -> PerfSagePaths` using `Path.home() / ".perfsage"`; classmethod `for_root(root: Path) -> PerfSagePaths`; method `ensure() -> None` creating all directories.
-  - `perfsage_jmeter_mcp.config` module constants: `JMETER_VERSION = "5.6.3"`, `JMETER_DIR_NAME = "apache-jmeter-5.6.3"`, `JDK_FEATURE_VERSION = 21`, `SUPPORTED_JAVA_RANGE = range(17, 22)`, `REQUIRED_PLUGINS = ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-cmn", "jpgc-dummy")`, `DEFAULT_ERROR_RATE_THRESHOLD = 0.05`, `DEFAULT_P95_CEILING_MS = 5000.0`, `DEFAULT_GATEWAY_ERROR_STREAK = 20`.
+  - `perfsage_jmeter_mcp.config` module constants: `JMETER_VERSION = "5.6.3"`, `JMETER_DIR_NAME = "apache-jmeter-5.6.3"`, `JDK_FEATURE_VERSION = 21`, `SUPPORTED_JAVA_RANGE = range(17, 22)`, `REQUIRED_PLUGINS = ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-dummy", "perfsage-slo-reporter")`, `DEFAULT_ERROR_RATE_THRESHOLD = 0.05`, `DEFAULT_P95_CEILING_MS = 5000.0`, `DEFAULT_GATEWAY_ERROR_STREAK = 20`.
   - `perfsage_jmeter_mcp.errors.PerfSageError(Exception)` base, with subclasses `EnvironmentError_` (exported as `PerfSageEnvironmentError`), `ProvisioningError`, `RecordingError`, `CorrelationError`, `ScriptGenerationError`, `ExecutionError`, `GuardrailAbort`, `AnalysisError`. Base `__init__(self, attempted: str, failure: str, values: dict[str, object] | None = None)` builds `str(exc)` as `"{attempted}: {failure} (values: k=v, k=v)"`, omitting the parenthetical when `values` is empty, and stores `.attempted`, `.failure`, `.values`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -89,7 +89,13 @@ def test_pinned_versions_match_the_spec() -> None:
     assert config.JMETER_DIR_NAME == "apache-jmeter-5.6.3"
     assert config.JDK_FEATURE_VERSION == 21
     assert list(config.SUPPORTED_JAVA_RANGE) == [17, 18, 19, 20, 21]
-    assert config.REQUIRED_PLUGINS == ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-cmn", "jpgc-dummy")
+    assert config.REQUIRED_PLUGINS == (
+        "jpgc-casutg",
+        "jpgc-tst",
+        "jpgc-json",
+        "jpgc-dummy",
+        "perfsage-slo-reporter",
+    )
 ```
 
 `tests/test_errors.py`:
@@ -274,7 +280,7 @@ git commit -m "feat: scaffold perfsage-jmeter-mcp package with config and error 
 - Create: `tests/env/test_detect.py`
 
 **Interfaces:**
-- Consumes: `config.PerfSagePaths`, `config.SUPPORTED_JAVA_RANGE`, `config.JMETER_VERSION`, `config.REQUIRED_PLUGINS`, `errors.PerfSageEnvironmentError`.
+- Consumes: `config.PerfSagePaths`, `config.SUPPORTED_JAVA_RANGE`, `config.JMETER_VERSION`, `config.REQUIRED_PLUGINS`. Detection is read-only and reports unmet conditions through `EnvironmentReport.problems`; it raises nothing. Provisioning failures are Task 3's `ProvisioningError`.
 - Produces (all in `env.detect`):
   - `@dataclass(frozen=True) HostPlatform` with `system: str` (`"darwin"|"linux"|"windows"`), `arch: str` (`"x64"|"aarch64"`); `HostPlatform.current() -> HostPlatform`.
   - `parse_java_major(version_output: str) -> int | None` — parses the stderr text of `java -version` for both `1.8.0_392` and `21.0.4` forms.
@@ -1140,7 +1146,7 @@ git commit -m "feat(recorder): normalise HAR traffic into a filtered flow model"
 **Interfaces:**
 - Consumes: `recorder.models.{Flow, CapturedRequest}`, `errors.RecordingError`.
 - Produces:
-  - `recorder.openapi.load_openapi(path: Path, *, base_url: str | None = None, name: str | None = None) -> Flow` and `parse_openapi(document: dict, *, base_url: str | None, name: str) -> Flow`. Synthesises one `CapturedRequest` per operation, ordered by path then by HTTP method rank (`GET, POST, PUT, PATCH, DELETE`). Path parameters become JMeter variables: `/pets/{petId}` becomes `/pets/${petId}`. Required query parameters are filled from `example`/`default`, else `${paramName}`. A request body with an `application/json` example or schema produces a JSON body built from the example when present, else from schema defaults and `${field}` placeholders. `base_url` overrides the document's first `servers[].url`; when neither exists, raise `RecordingError`.
+  - `recorder.openapi.load_openapi(path: Path, *, base_url: str | None = None, name: str | None = None) -> Flow` and `parse_openapi(document: dict, *, base_url: str | None, name: str) -> Flow`. Synthesises one `CapturedRequest` per operation, ordered by path then by HTTP method rank (`GET, POST, PUT, PATCH, DELETE`). The server URL's base path is part of the endpoint and must be preserved: a `servers[].url` of `https://api.perfsage.test/v1` and a path of `/pets` produce the request URL `https://api.perfsage.test/v1/pets`, so the sampler name is `GET /v1/pets`. Dropping the base path would generate a script that requests a non-existent endpoint. Path parameters become JMeter variables: `/pets/{petId}` becomes `/pets/${petId}`. Required query parameters are filled from `example`/`default`, else `${paramName}`. A request body with an `application/json` example or schema produces a JSON body built from the example when present, else from schema defaults and `${field}` placeholders. `base_url` overrides the document's first `servers[].url`; when neither exists, raise `RecordingError`.
   - `recorder.postman.load_postman(path: Path, *, name: str | None = None) -> Flow` and `parse_postman(document: dict, *, name: str) -> Flow`. Walks nested `item` folders depth-first, preserving order. Postman variables `{{token}}` are rewritten to JMeter `${token}`.
 
 - [ ] **Step 1: Create the fixtures**
@@ -1173,10 +1179,10 @@ def test_every_operation_becomes_a_request_in_deterministic_order() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
     assert [request.name for request in flow.requests] == [
-        "GET /pets",
-        "POST /pets",
-        "GET /pets/${petId}",
-        "DELETE /pets/${petId}",
+        "GET /v1/pets",
+        "POST /v1/pets",
+        "GET /v1/pets/${petId}",
+        "DELETE /v1/pets/${petId}",
     ]
     assert flow.source == "openapi"
 
@@ -1196,7 +1202,13 @@ def test_base_url_argument_overrides_the_document_server() -> None:
 def test_path_parameters_become_jmeter_variables() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
-    assert "/pets/${petId}" in flow.requests[2].url
+    assert "/v1/pets/${petId}" in flow.requests[2].url
+
+
+def test_server_base_path_is_preserved_in_the_request_url() -> None:
+    flow = openapi.load_openapi(FIXTURE)
+
+    assert flow.requests[0].path == "/v1/pets"
 
 
 def test_query_parameter_defaults_are_applied() -> None:

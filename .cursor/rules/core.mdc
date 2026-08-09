@@ -1,0 +1,81 @@
+---
+description: Core conventions and decisions for perfsage-jmeter-mcp
+---
+
+# perfsage-jmeter-mcp: Core Rules
+
+## Package
+- Package: `perfsage-jmeter-mcp`, import `perfsage_jmeter_mcp`, CLI `perfsage-jmeter-mcp`
+- Min Python 3.10; local cmds: `uv run --python 3.12 --extra dev`; hatchling needs `README.md`
+
+## Code Style
+- `from __future__ import annotations`; type hints; mypy strict; ruff E,F,I,UP,B,SIM,RUF (line 100)
+- `filterwarnings = ["error"]` — zero warnings in tests
+
+## Architecture
+- `config.py`: paths + pinned constants only; `errors.py`: hierarchy only
+- `PerfSagePaths`: frozen `root` + `@property` sub-paths; never drift
+- Errors: `PerfSageError` subclasses; `"{attempted}: {failure} (k=v, ...)"` (omit parens if empty)
+
+## Pins / Paths / Guardrails
+- JMeter 5.6.3 (`apache-jmeter-5.6.3`); JDK feature 21 (accept 17–21); plugins jpgc-casutg/tst/json/dummy + perfsage-slo-reporter (`jpgc-cmn` is transitive, not installable)
+- Root `~/.perfsage/{jdk,jmeter,plugins,runs,cache}`; managed java/jmeter under `current` / `JMETER_DIR_NAME`
+- Defaults: error rate 0.05, P95 5000 ms, gateway streak 20
+
+## env Conventions
+- detect read-only: managed → JAVA_HOME/JMETER_HOME → PATH; inject `CommandRunner`; hand-written `to_dict()`
+- Plugin stem: strip `jpgc-`, match `stem in jar_name.lower()`; `ready` = java+jmeter supported and no missing plugins
+- provision order: detect→java→jmeter→redetect→plugins→manifest-repair→redetect→docker; never raise for unprovisionable host
+- Temurin macOS → `<root>/Contents/Home`; managed JDK `temurin-21`→`current`; `jpgc-cmn` missing from PM 1.10
+- `repair_ext_jar_manifests`: inject minimal MANIFEST.MF into lib/ext jars missing one (slo-reporter 0.1.0); else ClassFinder NPE breaks `${__P(...)}`
+- downloader: httpx Fetcher 120s; path-traversal check; ASF checksum lowercase; `tarfile.extractall(filter="data")` on 3.12+
+
+## recorder Conventions
+- Frozen `CapturedResponse`/`CapturedRequest`/`Flow`; hand-written `to_dict()`/`from_dict()`; HAR `Z`→`+00:00`
+- OpenAPI: preserve server base-path (no `urljoin`); method rank GET…OPTIONS; merge path params by `(name,in)`
+- Postman: `{{var}}`→`${var}`; depth-first folders; skip disabled headers; fixture `login_flow.har` (5 entries)
+
+## correlator Conventions
+- First-match kinds: uuid→jwt→hex→base64→opaque→numeric_id→static; `CONFIDENCE_FLOOR=0.6`
+- `correlate`: earliest response wins; Set-Cookie→cookie_managed; JSON→JSONPath; HTML name→regex; else boundary
+- Path-segment boost ≥0.7; no dynamic-name boost; `cart_id=c-9931` stays correlation via path floor; `apply` longest-first
+
+## generator Conventions
+- `WorkloadProfile` fixed/ramp/stress; sibling-`hashTree`; SteppingThreadGroup for stress
+- Body: `postBodyRaw` + unnamed body; query on `HTTPSampler.path` (never named Arguments under postBodyRaw)
+- Thread/duration emit `${__P(perfsage.threads,N)}` / `${__P(perfsage.duration,N)}` for discovery overrides
+
+## MCP server
+- Pin `mcp[cli]>=1.2,<2` (FastMCP); CLI `perfsage-jmeter-mcp` → `__main__:main`
+- `_guard`: catch `PerfSageError` then `Exception` → `{"ok": False, "error": {type,attempted,failure,values}}` (never ToolError)
+- `run_test`/`discover_workload` call `ensure_environment` first; include `provisioning`; record via `RunStore`
+- Discovery records last-step `results_path`; `compile_report` falls back to `{run_id}-step-{n}/results.jtl`
+- Guardrail MCP alias: `i_understand_the_risk` → `acknowledged_risk`
+- Ignore upstream `IncompleteFieldDefinitionWarning` under pytest `filterwarnings`
+
+## analytics Conventions
+- Streaming CSV JTL (`DictReader`); required `timeStamp`/`elapsed`/`label`/`success`; `thread_count`←`allThreads`
+- `percentile`: `rank=fraction*(n-1)` linear interpolate; `duration` fallback 1.0; `tail_ratio=p99/p50` (0 if p50=0)
+- Overall label `"overall"`; always expose p95+p99; `RollingWindow` deque vs newest; gateway streak 502/503/504
+- SLO keys `slo.global.<metric>` / `slo.label.<name>.<metric>`; label parse via `rpartition(".")`; latency+error_rate `<=`, throughput `>=`
+- `evaluate`: absent label fails ("never ran"); empty defs → 100% pass; `compliance_pct` 1 decimal; msgs name observed+threshold
+- Bottlenecks: error (>5% critical), slow p95 (3×→high), tail_ratio only if p50≥10ms, max>10×p95 outlier; sort severity then p95 desc; clean→1 info (p95+p99)
+- Reveal/SignalPilot: inject `CommandRunner`; exit 127 → `available=False` + repo URL in `detail` (no silent fallback); other non-zero → `AnalysisError`
+- Report verdict: SLO fail → critical finding → high finding → PASS with p95/p99/throughput/samples; Markdown leads with verdict; avg always beside p95+p99; write `report.{md,html,json}`
+
+## runner / guardrails
+- Always-on; relax ok; loose bounds (`error_rate>0.5`, `p95>120000`) need `acknowledged_risk` (design: `i_understand_the_risk`)
+- `GuardrailMonitor`: rate rules after `minimum_samples`; gateway streak immediate; first breach only; `>` thresholds
+- Breach msgs name observed + threshold (e.g. `error rate 12.5% … exceeds the 5.0% guardrail`)
+- `run_test` calls `guardrails.validate()` before launch; child env only (`JAVA_HOME` + JDK `bin` on `PATH`)
+- Native vs Docker argv via `provision.execution_mode`; Docker image `justb4/jmeter:5.5`; plan under workdir; if `paths.runs` ⊄ workdir also `-v runs:/runs`
+- `_default_launcher` drains stdout/stderr on threads into bounded buffers (avoid PIPE deadlock; tails for ExecutionError)
+- Poll loop tails JTL (`tail_samples` seek+skip partial last line); breach → terminate/wait/kill; statuses completed|aborted_by_guardrail|failed|timed_out
+- Clear prior `results.jtl` / `html/` for run_id before launch; inject `ProcessLauncher` in tests
+- Adaptive discovery: stepped ladder via `StepRunner`; knee = step before gain < floor AND p95 > latency_multiplier×baseline; recommend 80% knee threads fixed; stop on plateau|guardrail|error_rate>0.5|max_threads|max_steps; guardrail abort still runs `detect_knee` on collected steps (stop_reason stays guardrail)
+
+## TDD / Git / Docs
+- RED then GREEN; full suite before commit
+- Branch `feat/perfsage-jmeter-mcp`; Conventional Commits
+- pytest markers: `anyio`, `e2e` (real JMeter); gitignore `*.jtl` with `!tests/**/fixtures/*.jtl`
+- Docs: README (ASF trademark), `docs/ARCHITECTURE.md`, `docs/TOOLS.md` (real tool samples), `examples/`

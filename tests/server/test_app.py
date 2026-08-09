@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from perfsage_jmeter_mcp import config
+from perfsage_jmeter_mcp.analytics import jtl
+from perfsage_jmeter_mcp.env import detect, provision
+from perfsage_jmeter_mcp.runner import executor
+from perfsage_jmeter_mcp.server import app
+
+HAR = Path(__file__).parents[1] / "recorder" / "fixtures" / "login_flow.har"
+JTL = Path(__file__).parents[1] / "analytics" / "fixtures" / "sample_results.jtl"
+SLO = Path(__file__).parents[1] / "analytics" / "fixtures" / "slo.properties"
+
+
+@pytest.fixture()
+def server(tmp_path: Path):
+    return app.create_server(config.PerfSagePaths.for_root(tmp_path))
+
+
+async def _call(server, name: str, arguments: dict) -> dict:
+    result = await server.call_tool(name, arguments)
+    content = result[0] if isinstance(result, tuple) else result
+    if isinstance(content, dict):
+        return content
+    text = content[0].text if isinstance(content, list) else content.text
+    return json.loads(text)
+
+
+def _fake_provision(tmp_path: Path) -> provision.ProvisionResult:
+    jmeter_home = tmp_path / "jmeter" / config.JMETER_DIR_NAME
+    (jmeter_home / "bin").mkdir(parents=True, exist_ok=True)
+    executable = jmeter_home / "bin" / "jmeter"
+    if not executable.exists():
+        executable.write_text("#!/bin/sh\n")
+    report = detect.EnvironmentReport(
+        platform=detect.HostPlatform(system="linux", arch="x64"),
+        java=detect.JavaStatus(
+            present=True,
+            home=tmp_path / "jdk" / "current",
+            executable=tmp_path / "jdk" / "current" / "bin" / "java",
+            major=21,
+            supported=True,
+            detail="managed",
+        ),
+        jmeter=detect.JMeterStatus(
+            present=True,
+            home=jmeter_home,
+            executable=executable,
+            version="5.6.3",
+            supported=True,
+            detail="managed",
+        ),
+        plugins=detect.PluginStatus(
+            installed=tuple(config.REQUIRED_PLUGINS),
+            missing=(),
+            ext_dir=None,
+        ),
+        docker_available=False,
+        ready=True,
+        problems=(),
+    )
+    return provision.ProvisionResult(
+        report=report,
+        actions=(),
+        ready=True,
+        execution_mode="native",
+    )
+
+
+def _fake_run_result(plan: Path, run_id: str, results_path: Path) -> executor.RunResult:
+    metrics = jtl.Metrics(
+        label="overall",
+        count=10,
+        errors=0,
+        error_rate=0.0,
+        avg_ms=50.0,
+        min_ms=1,
+        max_ms=100,
+        p50_ms=40.0,
+        p90_ms=80.0,
+        p95_ms=90.0,
+        p99_ms=95.0,
+        throughput_rps=10.0,
+        tail_ratio=2.0,
+        duration_seconds=60.0,
+    )
+    summary = jtl.ResultSummary(
+        overall=metrics, by_label=(metrics,), start_ms=0, end_ms=60_000, error_codes={}
+    )
+    return executor.RunResult(
+        run_id=run_id,
+        status="completed",
+        exit_code=0,
+        plan=plan,
+        results_path=results_path,
+        html_report=None,
+        summary=summary,
+        breach=None,
+        execution_mode="native",
+        argv=(),
+        stdout_tail="",
+        stderr_tail="",
+        started_at=0.0,
+        finished_at=1.0,
+    )
+
+
+def test_instructions_name_the_environment_gate_and_the_asf_trademark() -> None:
+    assert "ensure_environment" in app.SERVER_INSTRUCTIONS
+    assert "Apache Software Foundation" in app.SERVER_INSTRUCTIONS
+
+
+@pytest.mark.anyio
+async def test_every_planned_tool_is_registered(server) -> None:
+    names = {tool.name for tool in await server.list_tools()}
+
+    assert {
+        "diagnose_environment",
+        "ensure_environment",
+        "import_traffic",
+        "correlate_flow",
+        "generate_jmx",
+        "run_test",
+        "discover_workload",
+        "analyze_results",
+        "evaluate_slo",
+        "correlate_with_signalpilot",
+        "compile_report",
+    } <= names
+
+
+@pytest.mark.anyio
+async def test_every_planned_prompt_is_registered(server) -> None:
+    names = {prompt.name for prompt in await server.list_prompts()}
+
+    assert {
+        "setup-perf-environment",
+        "record-and-script",
+        "find-capacity",
+        "explain-the-regression",
+    } <= names
+
+
+@pytest.mark.anyio
+async def test_diagnose_environment_returns_a_readiness_report(server) -> None:
+    payload = await _call(server, "diagnose_environment", {})
+
+    assert "ready" in payload
+    assert "java" in payload
+
+
+@pytest.mark.anyio
+async def test_import_traffic_detects_a_har_file(server) -> None:
+    payload = await _call(server, "import_traffic", {"source_path": str(HAR)})
+
+    assert payload["request_count"] == 4
+    assert payload["flow"]["source"] == "har"
+
+
+@pytest.mark.anyio
+async def test_import_traffic_reports_a_missing_file_without_raising(server) -> None:
+    payload = await _call(server, "import_traffic", {"source_path": "/nope/absent.har"})
+
+    assert payload["ok"] is False
+    assert "absent.har" in json.dumps(payload["error"])
+
+
+@pytest.mark.anyio
+async def test_the_scripting_pipeline_produces_a_jmx_file(server, tmp_path: Path) -> None:
+    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow"]})
+    generated = await _call(
+        server,
+        "generate_jmx",
+        {
+            "flow": correlated["flow"],
+            "correlation_report": correlated["report"],
+            "workload": {"strategy": "fixed", "threads": 5, "duration_seconds": 60},
+            "output_path": str(tmp_path / "plan.jmx"),
+        },
+    )
+
+    written = Path(generated["path"])
+    assert written.is_file()
+    assert "${token}" in written.read_text()
+
+
+@pytest.mark.anyio
+async def test_analyze_results_returns_percentiles_and_findings(server) -> None:
+    payload = await _call(server, "analyze_results", {"results_path": str(JTL)})
+
+    assert payload["summary"]["overall"]["p99_ms"] > 0
+    assert isinstance(payload["findings"], list)
+
+
+@pytest.mark.anyio
+async def test_evaluate_slo_returns_a_gate_verdict(server) -> None:
+    payload = await _call(server, "evaluate_slo", {"results_path": str(JTL), "slo_path": str(SLO)})
+
+    assert payload["passed"] is False
+    assert 0.0 <= payload["compliance_pct"] <= 100.0
+
+
+@pytest.mark.anyio
+async def test_resources_expose_environment_status_and_the_run_list(server) -> None:
+    uris = {str(resource.uri) for resource in await server.list_resources()}
+
+    assert "perfsage://env/status" in uris
+    assert "perfsage://runs" in uris
+
+
+@pytest.mark.anyio
+async def test_malformed_workload_returns_ok_false_not_tool_error(server) -> None:
+    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow"]})
+    payload = await _call(
+        server,
+        "generate_jmx",
+        {
+            "flow": correlated["flow"],
+            "correlation_report": correlated["report"],
+            "workload": {"strategy": "fixed"},
+        },
+    )
+
+    assert payload["ok"] is False
+    assert "attempted" in payload["error"]
+    assert "failure" in payload["error"]
+    assert "values" in payload["error"]
+
+
+@pytest.mark.anyio
+async def test_malformed_correlation_report_returns_ok_false_not_tool_error(server) -> None:
+    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    payload = await _call(
+        server,
+        "generate_jmx",
+        {
+            "flow": imported["flow"],
+            "correlation_report": {
+                "correlations": [
+                    {
+                        "variable": "token",
+                        "value": "abc",
+                        "source_index": 0,
+                        "confidence": 0.9,
+                        "kind": "opaque",
+                        "extractor": {"kind": "json", "variable": "token"},
+                    }
+                ]
+            },
+            "workload": {"strategy": "fixed", "threads": 1, "duration_seconds": 10},
+        },
+    )
+
+    assert payload["ok"] is False
+    assert payload["error"]["attempted"]
+    assert payload["error"]["failure"]
+
+
+@pytest.mark.anyio
+async def test_run_test_calls_ensure_environment_and_includes_provisioning(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = tmp_path / "plan.jmx"
+    plan.write_text("<jmeterTestPlan/>")
+    provisioned = _fake_provision(tmp_path)
+    order: list[str] = []
+
+    def fake_ensure(paths: config.PerfSagePaths, **kwargs: object) -> provision.ProvisionResult:
+        order.append("ensure")
+        return provisioned
+
+    def fake_run_test(
+        request: executor.RunRequest,
+        *,
+        provision: provision.ProvisionResult,
+        paths: config.PerfSagePaths,
+        **kwargs: object,
+    ) -> executor.RunResult:
+        order.append("run")
+        results = paths.runs / request.run_id / "results.jtl"
+        results.parent.mkdir(parents=True, exist_ok=True)
+        results.write_text(JTL.read_text(encoding="utf-8"), encoding="utf-8")
+        return _fake_run_result(request.plan, request.run_id, results)
+
+    monkeypatch.setattr(provision, "ensure_environment", fake_ensure)
+    monkeypatch.setattr(executor, "run_test", fake_run_test)
+
+    payload = await _call(server, "run_test", {"plan_path": str(plan)})
+
+    assert order == ["ensure", "run"]
+    assert payload["ok"] is True
+    assert payload["provisioning"]["ready"] is True
+    assert payload["provisioning"]["execution_mode"] == "native"
+
+
+@pytest.mark.anyio
+async def test_discover_workload_calls_ensure_environment_and_compile_report_rehydrates(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = tmp_path / "plan.jmx"
+    plan.write_text("<jmeterTestPlan/>")
+    provisioned = _fake_provision(tmp_path)
+    order: list[str] = []
+
+    def fake_ensure(paths: config.PerfSagePaths, **kwargs: object) -> provision.ProvisionResult:
+        order.append("ensure")
+        return provisioned
+
+    def fake_run_test(
+        request: executor.RunRequest,
+        *,
+        provision: provision.ProvisionResult,
+        paths: config.PerfSagePaths,
+        **kwargs: object,
+    ) -> executor.RunResult:
+        order.append("run")
+        results = paths.runs / request.run_id / "results.jtl"
+        results.parent.mkdir(parents=True, exist_ok=True)
+        results.write_text(JTL.read_text(encoding="utf-8"), encoding="utf-8")
+        return _fake_run_result(request.plan, request.run_id, results)
+
+    monkeypatch.setattr(provision, "ensure_environment", fake_ensure)
+    monkeypatch.setattr(executor, "run_test", fake_run_test)
+
+    discovered = await _call(
+        server,
+        "discover_workload",
+        {
+            "plan_path": str(plan),
+            "discovery": {
+                "start_threads": 5,
+                "step_threads": 5,
+                "max_threads": 10,
+                "max_steps": 2,
+                "hold_seconds": 30,
+                "warmup_seconds": 0,
+            },
+        },
+    )
+
+    assert order[0] == "ensure"
+    assert "run" in order
+    assert discovered["ok"] is True
+    assert discovered["provisioning"]["ready"] is True
+    assert discovered.get("results_path")
+    assert Path(discovered["results_path"]).is_file()
+
+    compiled = await _call(server, "compile_report", {"run_id": discovered["run_id"]})
+
+    assert compiled["ok"] is True
+    assert compiled["report"]["discovery"] is not None
+    assert compiled["report"]["discovery"]["stop_reason"] == discovered["stop_reason"]
+    assert compiled["report"]["discovery"]["steps"]

@@ -1,0 +1,639 @@
+# Tools
+
+Each tool returns `{"ok": true, ...}` on success or `{"ok": false, "error": {type, attempted, failure, values}}` on failure. Examples below were captured from a real local invocation against the package fixtures and a provisioned `~`-style root (`/tmp/perfsage-smoke`).
+
+---
+
+## `diagnose_environment`
+
+Read-only environment diagnosis. No downloads.
+
+**Parameters:** none
+
+**Example call:** `diagnose_environment()`
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "platform": { "system": "darwin", "arch": "aarch64" },
+  "java": {
+    "present": true,
+    "home": "/tmp/perfsage-smoke/jdk/current",
+    "executable": "/tmp/perfsage-smoke/jdk/current/bin/java",
+    "major": 21,
+    "supported": true,
+    "detail": "openjdk version \"21.0.12\" 2026-07-21 LTS"
+  },
+  "jmeter": {
+    "present": true,
+    "home": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3",
+    "executable": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter",
+    "version": "5.6.3",
+    "supported": true,
+    "detail": "managed: /tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter (rc=0)"
+  },
+  "plugins": {
+    "installed": [
+      "jpgc-casutg",
+      "jpgc-tst",
+      "jpgc-json",
+      "jpgc-dummy",
+      "perfsage-slo-reporter"
+    ],
+    "missing": [],
+    "ext_dir": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/lib/ext"
+  },
+  "docker_available": false,
+  "ready": true,
+  "problems": []
+}
+```
+
+---
+
+## `ensure_environment`
+
+Diagnose and heal the local JMeter runtime.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `allow_download` | bool | `true` | When false, skip downloads and only reuse existing managed installs |
+
+**Example call:** `ensure_environment(allow_download=true)`
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "ready": true,
+  "execution_mode": "native",
+  "actions": [
+    {
+      "component": "java",
+      "action": "already_satisfied",
+      "detail": "Java 21 at /tmp/perfsage-smoke/jdk/current"
+    },
+    {
+      "component": "jmeter",
+      "action": "already_satisfied",
+      "detail": "JMeter 5.6.3 at /tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3"
+    },
+    {
+      "component": "plugins",
+      "action": "already_satisfied",
+      "detail": "All plugins present: jpgc-casutg, jpgc-tst, jpgc-json, jpgc-dummy, perfsage-slo-reporter"
+    }
+  ],
+  "report": {
+    "platform": { "system": "darwin", "arch": "aarch64" },
+    "java": {
+      "present": true,
+      "home": "/tmp/perfsage-smoke/jdk/current",
+      "executable": "/tmp/perfsage-smoke/jdk/current/bin/java",
+      "major": 21,
+      "supported": true,
+      "detail": "openjdk version \"21.0.12\" 2026-07-21 LTS"
+    },
+    "jmeter": {
+      "present": true,
+      "home": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3",
+      "executable": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter",
+      "version": "5.6.3",
+      "supported": true,
+      "detail": "managed: /tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter (rc=0)"
+    },
+    "plugins": {
+      "installed": [
+        "jpgc-casutg",
+        "jpgc-tst",
+        "jpgc-json",
+        "jpgc-dummy",
+        "perfsage-slo-reporter"
+      ],
+      "missing": [],
+      "ext_dir": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/lib/ext"
+    },
+    "docker_available": false,
+    "ready": true,
+    "problems": []
+  }
+}
+```
+
+---
+
+## `import_traffic`
+
+Import HAR, OpenAPI, or Postman into a normalised Flow.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `source_path` | str | required | Path to the traffic document |
+| `kind` | str | `"auto"` | `auto` \| `har` \| `openapi` \| `postman` |
+| `base_url` | str \| null | `null` | Override base URL for OpenAPI |
+| `include_static` | bool | `false` | Keep images/CSS/JS/fonts when true |
+
+**Example call:** `import_traffic(source_path="tests/recorder/fixtures/login_flow.har", kind="har")`
+
+**Example response (truncated to request index/URL):**
+
+```json
+{
+  "ok": true,
+  "request_count": 4,
+  "flow": {
+    "name": "login_flow",
+    "source": "har",
+    "requests": [
+      { "index": 0, "method": "GET", "url": "https://shop.perfsage.test/login" },
+      { "index": 1, "method": "POST", "url": "https://shop.perfsage.test/api/auth/login" },
+      { "index": 2, "method": "GET", "url": "https://shop.perfsage.test/api/cart?session_id=550e8400-e29b-41d4-a716-446655440000" },
+      { "index": 3, "method": "POST", "url": "https://shop.perfsage.test/api/cart/c-9931/checkout" }
+    ]
+  }
+}
+```
+
+---
+
+## `correlate_flow`
+
+Detect dynamic values and rewrite the flow with JMeter variables.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `flow` | object | required | Flow JSON from `import_traffic` |
+| `confidence_floor` | float | `0.6` | Minimum confidence to auto-correlate |
+
+**Example call:** `correlate_flow(flow=<imported.flow>, confidence_floor=0.6)`
+
+**Example response (first two correlations):**
+
+```json
+{
+  "ok": true,
+  "report": {
+    "correlations": [
+      {
+        "variable": "csrf_token",
+        "value": "8f14e45fceea167a5a36dedd4bea2543",
+        "source_index": 0,
+        "target_indexes": [1],
+        "extractor": {
+          "kind": "regex",
+          "variable": "csrf_token",
+          "expression": "name=\"csrf_token\"\\s+value=\"([^\"]+)\"",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "scope": "body"
+        },
+        "confidence": 0.95,
+        "kind": "hex",
+        "locations": ["body"]
+      },
+      {
+        "variable": "token",
+        "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.7Hn3",
+        "source_index": 1,
+        "target_indexes": [2, 3],
+        "extractor": {
+          "kind": "json",
+          "variable": "token",
+          "expression": "$.token",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "scope": "body"
+        },
+        "confidence": 0.99,
+        "kind": "jwt",
+        "locations": ["header:Authorization"]
+      }
+    ],
+    "cookie_managed": ["SESSION"],
+    "suggestions": []
+  },
+  "flow": {
+    "name": "login_flow",
+    "sample_body": "{\"user\":\"demo\",\"pass\":\"demo\",\"csrf_token\":\"${csrf_token}\"}"
+  }
+}
+```
+
+---
+
+## `generate_jmx`
+
+Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `flow` | object | required | Correlated flow JSON |
+| `correlation_report` | object | required | Report from `correlate_flow` |
+| `workload` | object | required | `{strategy, threads, duration_seconds, ...}` |
+| `output_path` | str \| null | `null` | Defaults under `~/.perfsage/runs/` |
+
+**Example call** (flow/report truncated from `login_flow.har` after `correlate_flow`; two of four requests/correlations shown):
+
+```json
+{
+  "flow": {
+    "name": "login_flow",
+    "source": "har",
+    "requests": [
+      {
+        "index": 0,
+        "method": "GET",
+        "url": "https://shop.perfsage.test/login",
+        "headers": { "Accept": "text/html" },
+        "query": {},
+        "body": null,
+        "mime_type": null,
+        "response": {
+          "status": 200,
+          "headers": { "Content-Type": "text/html" },
+          "body": "<html><body><form><input type=\"hidden\" name=\"csrf_token\" value=\"8f14e45fceea167a5a36dedd4bea2543\"></…",
+          "mime_type": "text/html"
+        },
+        "started_at": 1705312800.0
+      },
+      {
+        "index": 1,
+        "method": "POST",
+        "url": "https://shop.perfsage.test/api/auth/login",
+        "headers": { "Content-Type": "application/json" },
+        "query": {},
+        "body": "{\"user\":\"demo\",\"pass\":\"demo\",\"csrf_token\":\"${csrf_token}\"}",
+        "mime_type": "application/json",
+        "response": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json",
+            "Set-Cookie": "SESSION=abc123; Path=/"
+          },
+          "body": "{\"token\":\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.7Hn3\",\"session_id\":\"550e8400-e29b-41d4-a716-446655440…",
+          "mime_type": "application/json"
+        },
+        "started_at": 1705312801.0
+      }
+    ]
+  },
+  "correlation_report": {
+    "correlations": [
+      {
+        "variable": "csrf_token",
+        "value": "8f14e45fceea167a5a36dedd4bea2543",
+        "source_index": 0,
+        "target_indexes": [1],
+        "extractor": {
+          "kind": "regex",
+          "variable": "csrf_token",
+          "expression": "name=\"csrf_token\"\\s+value=\"([^\"]+)\"",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "left_boundary": "",
+          "right_boundary": "",
+          "scope": "body"
+        },
+        "confidence": 0.95,
+        "kind": "hex",
+        "locations": ["body"]
+      },
+      {
+        "variable": "token",
+        "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.7Hn3",
+        "source_index": 1,
+        "target_indexes": [2, 3],
+        "extractor": {
+          "kind": "json",
+          "variable": "token",
+          "expression": "$.token",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "left_boundary": "",
+          "right_boundary": "",
+          "scope": "body"
+        },
+        "confidence": 0.99,
+        "kind": "jwt",
+        "locations": ["header:Authorization"]
+      }
+    ],
+    "cookie_managed": ["SESSION"],
+    "suggestions": []
+  },
+  "workload": {
+    "strategy": "fixed",
+    "threads": 2,
+    "duration_seconds": 5,
+    "ramp_up_seconds": 0,
+    "loops": -1
+  },
+  "output_path": "/tmp/plan.jmx"
+}
+```
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "path": "/tmp/plan.jmx",
+  "jmx": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<jmeterTestPlan version=\"1.2\" properties=\"5.0\" jmeter=\"5.6.3\">..."
+}
+```
+
+Plans larger than 200_000 characters return `jmx_truncated: true` instead of inline `jmx`.
+
+---
+
+## `run_test`
+
+Execute a JMX with always-on guardrails. Calls `ensure_environment` first.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `plan_path` | str | required | Path to the `.jmx` |
+| `guardrails` | object \| null | defaults | Thresholds; loose bounds need `acknowledged_risk` / `i_understand_the_risk` |
+| `properties` | object \| null | `{}` | Passed as `-Jkey=value` |
+| `generate_html_report` | bool | `true` | JMeter `-e -o` HTML report directory |
+| `timeout_seconds` | float \| null | `3600` | Wall-clock timeout |
+
+**Example call:** `run_test(plan_path="/tmp/health.jmx", generate_html_report=false, timeout_seconds=60)`
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "run_id": "run-20260809-161145-292f",
+  "status": "completed",
+  "execution_mode": "native",
+  "results_path": "/tmp/perfsage-smoke/runs/run-20260809-161145-292f/results.jtl",
+  "summary": {
+    "overall": {
+      "label": "overall",
+      "count": 7340,
+      "error_rate": 0.0,
+      "p95_ms": 1.0,
+      "p99_ms": 22.0,
+      "throughput_rps": 2449.9332443257676
+    }
+  },
+  "provisioning": { "ready": true, "execution_mode": "native" }
+}
+```
+
+---
+
+## `discover_workload`
+
+Find a capacity knee by stepping concurrency via `-Jperfsage.threads`. Calls `ensure_environment` first. The plan must use `${__P(perfsage.threads,...)}` / `${__P(perfsage.duration,...)}`.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `plan_path` | str | required | Path to the `.jmx` |
+| `discovery` | object \| null | defaults | Adaptive ladder config (see fields below) |
+| `guardrails` | object \| null | defaults | Same as `run_test` |
+
+`discovery` object fields (`DiscoveryConfig`):
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `start_threads` | int | `5` | Threads for the first step |
+| `step_threads` | int | `5` | Thread increment per step |
+| `max_threads` | int | `200` | Hard ceiling on concurrency |
+| `max_steps` | int | `12` | Maximum ladder steps |
+| `hold_seconds` | int | `60` | Per-step hold (`-Jperfsage.duration`) |
+| `warmup_seconds` | int | `15` | Warmup inside each hold (must be `< hold_seconds`) |
+| `throughput_gain_floor` | float | `0.05` | Min relative throughput gain before a plateau can be declared |
+| `latency_multiplier` | float | `1.5` | p95 ceiling vs baseline p95 used with the gain floor for knee detection |
+
+**Example call:**
+
+```json
+{
+  "plan_path": "/tmp/health.jmx",
+  "discovery": {
+    "start_threads": 1,
+    "step_threads": 1,
+    "max_threads": 2,
+    "max_steps": 2,
+    "hold_seconds": 3,
+    "warmup_seconds": 0,
+    "throughput_gain_floor": 0.05,
+    "latency_multiplier": 1.5
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "steps": [
+    {
+      "step": 0,
+      "threads": 1,
+      "throughput_rps": 2419.74479516454,
+      "p95_ms": 1.0,
+      "p99_ms": 22.0,
+      "error_rate": 0.0,
+      "status": "completed"
+    },
+    {
+      "step": 1,
+      "threads": 2,
+      "throughput_rps": 4074.7913188647744,
+      "p95_ms": 1.0,
+      "p99_ms": 28.0,
+      "error_rate": 0.0,
+      "status": "completed"
+    }
+  ],
+  "knee": null,
+  "stop_reason": "max_threads",
+  "saturation_throughput_rps": 4074.7913188647744,
+  "recommended": null,
+  "verdict": "No saturation knee found; peak throughput 4074.7913188647744 req/s with p95 1.0 ms and p99 28.0 ms (stop_reason=max_threads).",
+  "run_id": "discover-20260809-161201-b762",
+  "provisioning": { "ready": true, "execution_mode": "native" },
+  "results_path": "/tmp/perfsage-smoke/runs/discover-20260809-161201-b762-step-1/results.jtl"
+}
+```
+
+---
+
+## `analyze_results`
+
+Summarise a JTL and rank bottleneck findings at p95/p99.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `results_path` | str | required | Path to CSV JTL |
+
+**Example call:** `analyze_results(results_path="tests/analytics/fixtures/sample_results.jtl")`
+
+**Example response (truncated):**
+
+```json
+{
+  "ok": true,
+  "summary": {
+    "overall": {
+      "label": "overall",
+      "count": 10,
+      "errors": 1,
+      "error_rate": 0.1,
+      "avg_ms": 684.0,
+      "p50_ms": 215.0,
+      "p95_ms": 2907.499999999995,
+      "p99_ms": 4581.500000000001,
+      "throughput_rps": 1.1111111111111112,
+      "tail_ratio": 21.3093023255814,
+      "duration_seconds": 9.0
+    }
+  },
+  "findings": [
+    {
+      "severity": "critical",
+      "category": "error_endpoint",
+      "label": "GET /api/cart",
+      "message": "GET /api/cart error_rate=0.5 exceeds threshold 0.01",
+      "evidence": {
+        "p95_ms": 347.5,
+        "p99_ms": 349.5,
+        "error_rate": 0.5
+      }
+    },
+    {
+      "severity": "high",
+      "category": "slow_endpoint",
+      "label": "GET /login",
+      "message": "GET /login p95=4267.999999999998 ms (p99=4853.5999999999985 ms) exceeds slow threshold 1000.0 ms"
+    }
+  ]
+}
+```
+
+---
+
+## `evaluate_slo`
+
+Gate JTL results against an `slo.properties` file.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `results_path` | str | required | Path to CSV JTL |
+| `slo_path` | str | required | Path to SLO properties |
+
+**Example call:** `evaluate_slo(results_path="tests/analytics/fixtures/sample_results.jtl", slo_path="tests/analytics/fixtures/slo.properties")`
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "passed": false,
+  "compliance_pct": 16.7,
+  "summary": "SLO gate failed: compliance 16.7% (1/6 passed)",
+  "results": [
+    {
+      "definition": { "scope": "global", "metric": "p95", "comparator": "<=", "threshold": 250.0 },
+      "observed": 2907.499999999995,
+      "passed": false,
+      "message": "global p95=2907.499999999995 <= 250.0 (failed)"
+    },
+    {
+      "definition": { "scope": "global", "metric": "throughput", "comparator": ">=", "threshold": 0.5 },
+      "observed": 1.1111111111111112,
+      "passed": true,
+      "message": "global throughput=1.1111111111111112 >= 0.5 (passed)"
+    }
+  ]
+}
+```
+
+---
+
+## `correlate_with_signalpilot`
+
+Merge Kubernetes RCA from SignalPilot for a recorded run window. When the CLI is missing, returns `available=false` (not an error).
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `run_id` | str | required | Previously recorded run |
+| `namespace` | str | required | Kubernetes namespace |
+| `context` | str \| null | `null` | Optional kube context |
+
+**Example call:** `correlate_with_signalpilot(run_id="doc-sample-sp", namespace="shop")`
+
+**Example response (CLI absent):**
+
+```json
+{
+  "ok": true,
+  "available": false,
+  "namespace": "shop",
+  "window_start_ms": 0,
+  "window_end_ms": 60000,
+  "findings": [],
+  "detail": "SignalPilot is not installed; install from https://github.com/perfsage/signalpilot to enable Kubernetes RCA correlation"
+}
+```
+
+---
+
+## `compile_report`
+
+Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `run_id` | str | required | Previously recorded run |
+| `slo_path` | str \| null | `null` | Optional SLO file |
+| `namespace` | str \| null | `null` | Optional SignalPilot namespace |
+| `use_reveal` | bool | `false` | Invoke Reveal when true |
+
+**Example call:** `compile_report(run_id="doc-sample-1", slo_path="tests/analytics/fixtures/slo.properties")`
+
+**Example response:**
+
+```json
+{
+  "ok": true,
+  "verdict": "FAIL: 5 SLO(s) breached — global p95=2907.499999999995 <= 250.0 (failed)",
+  "paths": {
+    "markdown": "/tmp/perfsage-smoke/runs/doc-sample-1/report/report.md",
+    "html": "/tmp/perfsage-smoke/runs/doc-sample-1/report/report.html",
+    "json": "/tmp/perfsage-smoke/runs/doc-sample-1/report/report.json"
+  },
+  "report": {
+    "run_id": "doc-sample-1",
+    "summary": { "overall": { "p95_ms": 2907.499999999995, "p99_ms": 4581.500000000001 } }
+  }
+}
+```

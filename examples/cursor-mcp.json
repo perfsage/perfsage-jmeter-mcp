@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "perfsage-jmeter": {
+      "command": "uvx",
+      "args": ["perfsage-jmeter-mcp"]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+timeStamp,elapsed,label,responseCode,responseMessage,threadName,dataType,success,failureMessage,bytes,sentBytes,grpThreads,allThreads,URL,Latency,IdleTime,Connect
+1735689600000,100,GET /login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/login,90,0,5
+1735689601000,120,GET /login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/login,110,0,5
+1735689602000,110,GET /login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/login,100,0,5
+1735689603000,5000,GET /login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/login,4990,0,5
+1735689604000,200,POST /api/auth/login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/api/auth/login,190,0,5
+1735689605000,220,POST /api/auth/login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/api/auth/login,210,0,5
+1735689606000,210,POST /api/auth/login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/api/auth/login,200,0,5
+1735689607000,230,POST /api/auth/login,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/api/auth/login,220,0,5
+1735689608000,300,GET /api/cart,200,OK,TG 1-1,text,true,,1024,256,10,10,https://shop.perfsage.test/api/cart,290,0,5
+1735689609000,350,GET /api/cart,503,Service Unavailable,TG 1-1,text,false,Service Unavailable,1024,256,10,10,https://shop.perfsage.test/api/cart,340,0,5

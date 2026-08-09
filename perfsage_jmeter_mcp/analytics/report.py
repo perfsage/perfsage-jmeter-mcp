@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import html
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from perfsage_jmeter_mcp.analytics.bottlenecks import Finding
+from perfsage_jmeter_mcp.analytics.jtl import Metrics, ResultSummary
+from perfsage_jmeter_mcp.analytics.reveal import RevealReport
+from perfsage_jmeter_mcp.analytics.signalpilot import SignalPilotReport
+from perfsage_jmeter_mcp.analytics.slo import SLOVerdict
+from perfsage_jmeter_mcp.runner.adaptive import DiscoveryOutcome
+
+
+@dataclass(frozen=True)
+class PerformanceReport:
+    run_id: str
+    summary: ResultSummary
+    slo: SLOVerdict | None
+    findings: tuple[Finding, ...]
+    kubernetes: SignalPilotReport | None
+    reveal: RevealReport | None
+    discovery: DiscoveryOutcome | None
+    verdict: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "summary": self.summary.to_dict(),
+            "slo": self.slo.to_dict() if self.slo is not None else None,
+            "findings": [finding.to_dict() for finding in self.findings],
+            "kubernetes": (
+                self.kubernetes.to_dict() if self.kubernetes is not None else None
+            ),
+            "reveal": self.reveal.to_dict() if self.reveal is not None else None,
+            "discovery": (
+                self.discovery.to_dict() if self.discovery is not None else None
+            ),
+            "verdict": self.verdict,
+        }
+
+
+def _compute_verdict(
+    summary: ResultSummary,
+    slo: SLOVerdict | None,
+    findings: tuple[Finding, ...],
+) -> str:
+    if slo is not None and not slo.passed:
+        breached = [result for result in slo.results if not result.passed]
+        first_message = breached[0].message if breached else slo.summary
+        return f"FAIL: {len(breached)} SLO(s) breached — {first_message}"
+
+    for finding in findings:
+        if finding.severity == "critical":
+            return f"FAIL: {finding.message}"
+
+    for finding in findings:
+        if finding.severity == "high":
+            return f"WARN: {finding.message}"
+
+    overall = summary.overall
+    return (
+        f"PASS: p95 {overall.p95_ms} ms, p99 {overall.p99_ms} ms at "
+        f"{overall.throughput_rps} req/s over {overall.count} samples"
+    )
+
+
+def build_report(
+    *,
+    run_id: str,
+    summary: ResultSummary,
+    slo: SLOVerdict | None,
+    findings: tuple[Finding, ...],
+    kubernetes: SignalPilotReport | None,
+    reveal: RevealReport | None,
+    discovery: DiscoveryOutcome | None,
+) -> PerformanceReport:
+    return PerformanceReport(
+        run_id=run_id,
+        summary=summary,
+        slo=slo,
+        findings=findings,
+        kubernetes=kubernetes,
+        reveal=reveal,
+        discovery=discovery,
+        verdict=_compute_verdict(summary, slo, findings),
+    )
+
+
+def _metrics_row(metrics: Metrics) -> str:
+    return (
+        f"| {metrics.label} | {metrics.count} | {metrics.avg_ms} | "
+        f"{metrics.p50_ms} | {metrics.p90_ms} | {metrics.p95_ms} | {metrics.p99_ms} | "
+        f"{metrics.error_rate} | {metrics.throughput_rps} |"
+    )
+
+
+def render_markdown(report: PerformanceReport) -> str:
+    lines: list[str] = [
+        f"# Performance Report — {report.run_id}",
+        "",
+        report.verdict,
+        "",
+        "## Metrics",
+        "",
+        "| Label | Samples | Avg (ms) | p50 | p90 | p95 | p99 | Error rate | Throughput (req/s) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        _metrics_row(report.summary.overall),
+    ]
+    for metrics in report.summary.by_label:
+        lines.append(_metrics_row(metrics))
+
+    lines.extend(["", "## Findings", ""])
+    if report.findings:
+        for finding in report.findings:
+            lines.append(
+                f"- **{finding.severity}** [{finding.category}] {finding.label}: "
+                f"{finding.message} "
+                f"(p95={finding.evidence.get('p95_ms')}, p99={finding.evidence.get('p99_ms')})"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend(["", "## SLO Results", ""])
+    if report.slo is None:
+        lines.append("- No SLO evaluation was performed.")
+    else:
+        lines.append(report.slo.summary)
+        for result in report.slo.results:
+            status = "PASS" if result.passed else "FAIL"
+            lines.append(f"- {status}: {result.message}")
+
+    lines.extend(["", "## Kubernetes Findings", ""])
+    if report.kubernetes is None:
+        lines.append("- No Kubernetes correlation was performed.")
+    elif not report.kubernetes.available:
+        lines.append(f"- Unavailable: {report.kubernetes.detail}")
+    elif not report.kubernetes.findings:
+        lines.append("- No Kubernetes findings in the test window.")
+    else:
+        for k8s_finding in report.kubernetes.findings:
+            lines.append(
+                f"- **{k8s_finding.title}** ({k8s_finding.resource}, "
+                f"confidence={k8s_finding.confidence}): "
+                f"{k8s_finding.evidence}. Remediation: {k8s_finding.remediation}"
+            )
+
+    if report.reveal is not None and not report.reveal.available:
+        lines.extend(["", "## Reveal Charts", "", f"- Unavailable: {report.reveal.detail}"])
+    elif report.reveal is not None and report.reveal.index_html is not None:
+        lines.extend(
+            [
+                "",
+                "## Reveal Charts",
+                "",
+                f"- Charts: `{report.reveal.index_html}`",
+            ]
+        )
+
+    if report.discovery is not None:
+        lines.extend(
+            [
+                "",
+                "## Discovery",
+                "",
+                f"- {report.discovery.verdict}",
+            ]
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _verdict_class(verdict: str) -> str:
+    if verdict.startswith("FAIL"):
+        return "fail"
+    if verdict.startswith("WARN"):
+        return "warn"
+    return "pass"
+
+
+def _html_metrics_rows(summary: ResultSummary) -> str:
+    rows: list[str] = []
+    for metrics in (summary.overall, *summary.by_label):
+        rows.append(
+            "<tr>"
+            f"<td>{html.escape(metrics.label)}</td>"
+            f"<td>{metrics.count}</td>"
+            f"<td>{metrics.avg_ms}</td>"
+            f"<td>{metrics.p50_ms}</td>"
+            f"<td>{metrics.p90_ms}</td>"
+            f"<td>{metrics.p95_ms}</td>"
+            f"<td>{metrics.p99_ms}</td>"
+            f"<td>{metrics.error_rate}</td>"
+            f"<td>{metrics.throughput_rps}</td>"
+            "</tr>"
+        )
+    return "\n".join(rows)
+
+
+def render_html(report: PerformanceReport) -> str:
+    verdict_class = _verdict_class(report.verdict)
+    finding_items = []
+    for finding in report.findings:
+        finding_items.append(
+            "<li>"
+            f"<span class='badge'>{html.escape(finding.severity)}</span> "
+            f"{html.escape(finding.label)}: {html.escape(finding.message)} "
+            f"(p95={finding.evidence.get('p95_ms')}, p99={finding.evidence.get('p99_ms')})"
+            "</li>"
+        )
+    findings_html = (
+        "<ul>\n" + "\n".join(finding_items) + "\n</ul>"
+        if finding_items
+        else "<p>None</p>"
+    )
+
+    if report.slo is None:
+        slo_html = "<p>No SLO evaluation was performed.</p>"
+    else:
+        slo_items = [
+            f"<li><span class='badge {'pass' if result.passed else 'fail'}'>"
+            f"{'PASS' if result.passed else 'FAIL'}</span> "
+            f"{html.escape(result.message)}</li>"
+            for result in report.slo.results
+        ]
+        slo_html = (
+            f"<p>{html.escape(report.slo.summary)}</p>\n<ul>\n"
+            + "\n".join(slo_items)
+            + "\n</ul>"
+        )
+
+    if report.kubernetes is None:
+        k8s_html = "<p>No Kubernetes correlation was performed.</p>"
+    elif not report.kubernetes.available:
+        k8s_html = f"<p>Unavailable: {html.escape(report.kubernetes.detail)}</p>"
+    elif not report.kubernetes.findings:
+        k8s_html = "<p>No Kubernetes findings in the test window.</p>"
+    else:
+        k8s_items = [
+            "<li>"
+            f"<strong>{html.escape(finding.title)}</strong> "
+            f"({html.escape(finding.resource)}, confidence={finding.confidence}): "
+            f"{html.escape(finding.evidence)}. "
+            f"Remediation: {html.escape(finding.remediation)}"
+            "</li>"
+            for finding in report.kubernetes.findings
+        ]
+        k8s_html = "<ul>\n" + "\n".join(k8s_items) + "\n</ul>"
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Performance Report — {html.escape(report.run_id)}</title>
+<style>
+:root {{
+  --primary: #7c6af7;
+  --teal: #00d4aa;
+  --fail: #ff5c5c;
+  --warn: #f0a500;
+  --bg: #0f1117;
+  --card: #1a1d27;
+  --text: #e8eaf0;
+}}
+body {{
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}}
+header {{
+  background: var(--primary);
+  padding: 1.5rem 2rem;
+}}
+header h1 {{
+  margin: 0 0 0.75rem;
+  font-size: 1.5rem;
+}}
+.banner {{
+  display: inline-block;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  font-weight: bold;
+}}
+.banner.pass {{ background: var(--teal); color: #0f1117; }}
+.banner.fail {{ background: var(--fail); color: #0f1117; }}
+.banner.warn {{ background: var(--warn); color: #0f1117; }}
+main {{
+  padding: 2rem;
+  max-width: 960px;
+  margin: 0 auto;
+}}
+section {{
+  margin-bottom: 2rem;
+}}
+h2 {{
+  color: var(--teal);
+  border-bottom: 1px solid #2a2f3d;
+  padding-bottom: 0.25rem;
+}}
+table {{
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--card);
+}}
+th {{
+  background: #7c6af7;
+  color: #fff;
+  text-align: left;
+  padding: 0.5rem;
+}}
+td {{
+  padding: 0.5rem;
+  border-bottom: 1px solid #2a2f3d;
+}}
+.badge {{
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  background: #7c6af7;
+  color: #fff;
+  font-size: 0.85rem;
+}}
+.badge.pass {{ background: #00d4aa; color: #0f1117; }}
+.badge.fail {{ background: #ff5c5c; color: #0f1117; }}
+</style>
+</head>
+<body>
+<header>
+  <h1>Performance Report — {html.escape(report.run_id)}</h1>
+  <div class="banner {verdict_class}">{html.escape(report.verdict)}</div>
+</header>
+<main>
+  <section>
+    <h2>Metrics</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Label</th>
+          <th>Samples</th>
+          <th>Avg (ms)</th>
+          <th>p50</th>
+          <th>p90</th>
+          <th>p95</th>
+          <th>p99</th>
+          <th>Error rate</th>
+          <th>Throughput (req/s)</th>
+        </tr>
+      </thead>
+      <tbody>
+{_html_metrics_rows(report.summary)}
+      </tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Findings</h2>
+    {findings_html}
+  </section>
+  <section>
+    <h2>SLO Results</h2>
+    {slo_html}
+  </section>
+  <section>
+    <h2>Kubernetes Findings</h2>
+    {k8s_html}
+  </section>
+</main>
+</body>
+</html>
+"""
+
+
+def write_report(report: PerformanceReport, directory: Path) -> dict[str, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    markdown_path = directory / "report.md"
+    html_path = directory / "report.html"
+    json_path = directory / "report.json"
+
+    markdown_path.write_text(render_markdown(report), encoding="utf-8")
+    html_path.write_text(render_html(report), encoding="utf-8")
+    json_path.write_text(
+        json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "markdown": markdown_path,
+        "html": html_path,
+        "json": json_path,
+    }
