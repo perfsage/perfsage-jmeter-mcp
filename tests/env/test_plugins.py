@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 from unittest.mock import patch as mock_patch
 
@@ -14,6 +16,39 @@ def _make_jmeter_home(tmp_path: Path) -> Path:
     (home / "lib" / "ext").mkdir(parents=True)
     (home / "bin").mkdir(parents=True)
     return home
+
+
+def _write_jar_without_manifest(path: Path) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("META-INF/", "")
+        zf.writestr("com/example/Plugin.class", b"\xca\xfe")
+    path.write_bytes(buffer.getvalue())
+
+
+def test_repair_ext_jar_manifests_injects_missing_manifest(tmp_path: Path) -> None:
+    home = _make_jmeter_home(tmp_path)
+    broken = home / "lib" / "ext" / "perfsage-slo-reporter-0.1.0.jar"
+    _write_jar_without_manifest(broken)
+
+    repaired = plugins.repair_ext_jar_manifests(home)
+
+    assert repaired == (broken,)
+    with zipfile.ZipFile(broken) as zf:
+        assert "META-INF/MANIFEST.MF" in zf.namelist()
+        assert b"Manifest-Version" in zf.read("META-INF/MANIFEST.MF")
+
+
+def test_repair_ext_jar_manifests_is_noop_when_manifests_exist(tmp_path: Path) -> None:
+    home = _make_jmeter_home(tmp_path)
+    good = home / "lib" / "ext" / "jmeter-plugins-dummy-0.4.jar"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n\n")
+        zf.writestr("com/example/Ok.class", b"\xca\xfe")
+    good.write_bytes(buffer.getvalue())
+
+    assert plugins.repair_ext_jar_manifests(home) == ()
 
 
 def test_install_downloads_the_manager_and_runs_the_installer(tmp_path: Path) -> None:

@@ -62,6 +62,25 @@ def test_tail_latency_finding_states_p50_p95_and_p99() -> None:
     assert "p50" in tail.message and "p95" in tail.message and "p99" in tail.message
 
 
+def test_tail_ratio_ignored_when_p50_is_below_noise_floor() -> None:
+    """Sub-10ms p50 makes p99/p50 explode from scheduler noise, not a real bottleneck."""
+    findings = bottlenecks.analyze(
+        _summary(
+            _metrics(
+                "GET /health",
+                p50_ms=1.0,
+                p90_ms=5.0,
+                p95_ms=60.0,
+                p99_ms=98.0,
+                max_ms=120,
+                tail_ratio=98.0,
+            )
+        )
+    )
+
+    assert not any(f.category == "tail_latency" for f in findings)
+
+
 def test_extreme_outliers_are_flagged() -> None:
     findings = bottlenecks.analyze(_summary(_metrics("GET /d", p95_ms=200.0, max_ms=9000)))
 

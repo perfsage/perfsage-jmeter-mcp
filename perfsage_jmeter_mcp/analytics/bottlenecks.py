@@ -6,6 +6,8 @@ from typing import Any
 from perfsage_jmeter_mcp.analytics.jtl import Metrics, ResultSummary
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "info": 3}
+# Below this p50, p99/p50 is dominated by timer granularity / scheduler noise.
+_TAIL_RATIO_P50_FLOOR_MS = 10.0
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,10 @@ def _findings_for_label(
             )
         )
 
-    if metrics.tail_ratio > tail_ratio_threshold:
+    if (
+        metrics.p50_ms >= _TAIL_RATIO_P50_FLOOR_MS
+        and metrics.tail_ratio > tail_ratio_threshold
+    ):
         findings.append(
             Finding(
                 severity="high",

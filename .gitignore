@@ -12,6 +12,7 @@ build/
 htmlcov/
 jmeter.log
 *.jtl
+!tests/**/fixtures/*.jtl
 /runs/
 .superpowers/
 .playwright-mcp/

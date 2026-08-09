@@ -43,7 +43,7 @@ filterwarnings = [
     # Upstream FastMCP Settings forward-ref warning (pydantic-settings).
     "ignore::pydantic_settings.exceptions.IncompleteFieldDefinitionWarning",
 ]
-markers = ["anyio: async tests"]
+markers = ["anyio: async tests", "e2e: end-to-end tests that need a real JMeter runtime"]
 
 [tool.ruff]
 line-length = 100

@@ -24,7 +24,7 @@ from perfsage_jmeter_mcp.env.downloader import (
     temurin_url,
     verify_checksum,
 )
-from perfsage_jmeter_mcp.env.plugins import install_plugins
+from perfsage_jmeter_mcp.env.plugins import install_plugins, repair_ext_jar_manifests
 
 _PLUGIN_INSTALL_TIMEOUT = 600  # seconds; plugin jars download from Maven Central
 
@@ -234,9 +234,28 @@ def ensure_environment(
     report2 = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
     plugins_action = _provision_plugins(paths, report2, install_runner, fetcher)
 
-    final_report = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
-
     actions: list[ProvisionAction] = [java_action, jmeter_action, plugins_action]
+
+    # Repair broken plugin jars (e.g. perfsage-slo-reporter 0.1.0 ships without MANIFEST.MF).
+    jmeter_home = report2.jmeter.home
+    if jmeter_home is None:
+        refreshed = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
+        jmeter_home = refreshed.jmeter.home
+    if jmeter_home is not None:
+        repaired_jars = repair_ext_jar_manifests(jmeter_home)
+        if repaired_jars:
+            actions.append(
+                ProvisionAction(
+                    component="plugins",
+                    action="repaired",
+                    detail=(
+                        "Injected MANIFEST.MF into: "
+                        + ", ".join(path.name for path in repaired_jars)
+                    ),
+                )
+            )
+
+    final_report = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
 
     if final_report.ready:
         return ProvisionResult(

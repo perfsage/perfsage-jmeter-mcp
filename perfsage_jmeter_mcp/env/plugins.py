@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import platform
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -15,6 +17,51 @@ PLUGIN_MANAGER_URL: str = (
 CMDRUNNER_URL: str = (
     "https://repo1.maven.org/maven2/kg/apc/cmdrunner/2.3/cmdrunner-2.3.jar"
 )
+
+_MINIMAL_MANIFEST = b"Manifest-Version: 1.0\r\n\r\n"
+
+
+def _jar_missing_manifest(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            try:
+                zf.getinfo("META-INF/MANIFEST.MF")
+            except KeyError:
+                return True
+            return False
+    except zipfile.BadZipFile:
+        return False
+
+
+def _inject_manifest(path: Path) -> None:
+    with zipfile.ZipFile(path) as src:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as dst:
+            for info in src.infolist():
+                if info.filename == "META-INF/MANIFEST.MF":
+                    continue
+                dst.writestr(info, src.read(info.filename))
+            dst.writestr("META-INF/MANIFEST.MF", _MINIMAL_MANIFEST)
+    path.write_bytes(buffer.getvalue())
+
+
+def repair_ext_jar_manifests(jmeter_home: Path) -> tuple[Path, ...]:
+    """Inject a minimal MANIFEST.MF into lib/ext jars that lack one.
+
+    JMeter's ClassFinder NPEs when ``JarFile.getManifest()`` is null, which
+    breaks CompoundVariable / ``${__P(...)}`` resolution for the whole plan.
+    """
+    ext_dir = jmeter_home / "lib" / "ext"
+    if not ext_dir.is_dir():
+        return ()
+
+    repaired: list[Path] = []
+    for jar in sorted(ext_dir.glob("*.jar")):
+        if not _jar_missing_manifest(jar):
+            continue
+        _inject_manifest(jar)
+        repaired.append(jar)
+    return tuple(repaired)
 
 
 def install_plugins(
@@ -70,4 +117,5 @@ def install_plugins(
             values={"stderr": stderr, "rc": rc, "plugins": ids_csv},
         )
 
+    repair_ext_jar_manifests(jmeter_home)
     return tuple(plugin_ids)
