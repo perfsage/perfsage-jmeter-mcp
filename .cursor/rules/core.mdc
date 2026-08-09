@@ -69,8 +69,19 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - HAR fixture at `tests/recorder/fixtures/login_flow.har` — 5 entries, exact tokens used by Tasks 5/7/8
 - `openapi.py`: `parse_openapi`/`load_openapi`; preserves server base-path — `servers[].url` of `https://host/v1` + OAS path `/pets` → URL `https://host/v1/pets`, name `GET /v1/pets`; trailing slash stripped via `parsed.path.rstrip("/")`; `urljoin` NOT used (it drops the server path)
 - `openapi.py`: method rank `GET=0,POST=1,PUT=2,PATCH=3,DELETE=4,HEAD=5,OPTIONS=6`; non-HTTP keys (`parameters`, `summary`, `$ref`) skipped; path params `{x}` → `${x}`; `started_at` = float(index)
-- `postman.py`: `parse_postman`/`load_postman`; Postman `{{var}}` → JMeter `${var}`; depth-first folder walk; URL may be string or object with `raw`; `"disabled": true` headers skipped; `name` defaults to `info.name`
+- `openapi.py`: path-level `parameters` merged into each operation via `_merge_parameters(path_params, op_params)` — op entries override by `(name,in)`, new op entries appended; never replace wholesale
+- `openapi.py`: body fallback: `example` → `schema.example` → `schema.properties` (default or `${field}`) → `(None, "application/json")` when no structural info available
+- `postman.py`: `parse_postman`/`load_postman`; Postman `{{var}}` → JMeter `${var}`; depth-first folder walk via nested `collect` closure with `nonlocal index`; URL may be string or object with `raw`; `"disabled": true` headers skipped; `name` defaults to `info.name`
 - `parse_openapi` raises `RecordingError(attempted="parse OpenAPI document", failure="no base url available")` when neither `servers` nor `base_url` supplied
+
+## correlator.signatures Conventions
+- `ValueSignature(kind, confidence)` — frozen dataclass; seven KIND_* constants
+- Classification is first-match-wins: uuid → jwt → hex → base64 → opaque → numeric_id → static
+- `_RE_BASE64` uses base64url-only charset (`[A-Za-z0-9\-_=]+`); raw `/` signals URL path not token
+- Opaque guard: length ≥ 12, has letters AND digits, no whitespace, no forward-slash
+- Base64 guard: length ≥ 20 AND (has digit OR has uppercase) — rejects pure-lowercase words
+- `CONFIDENCE_FLOOR = 0.6`; `is_dynamic(value, floor=CONFIDENCE_FLOOR) -> bool`
+- All regexes precompiled at module level
 
 ## TDD
 - Write failing test first, observe RED, then implement minimum code for GREEN
