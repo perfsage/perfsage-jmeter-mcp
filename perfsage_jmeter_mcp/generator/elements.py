@@ -95,7 +95,6 @@ def _http_arguments(
         _bool_prop(arg, "HTTPArgument.always_encode", False)
         _string_prop(arg, "Argument.value", raw_body)
         _string_prop(arg, "Argument.metadata", "=")
-        return args
     if query:
         for name, value in query.items():
             arg = ET.SubElement(
@@ -248,7 +247,7 @@ def http_sampler(request: CapturedRequest) -> ET.Element:
     )
     if request.body is not None:
         _bool_prop(el, "HTTPSampler.postBodyRaw", True)
-        el.append(_http_arguments(raw_body=request.body))
+        el.append(_http_arguments(query=request.query, raw_body=request.body))
     else:
         el.append(_http_arguments(query=request.query))
     _string_prop(el, "HTTPSampler.domain", request.host)

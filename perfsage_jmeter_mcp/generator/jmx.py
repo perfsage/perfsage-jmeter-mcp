@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from perfsage_jmeter_mcp import config
+from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.correlator.engine import CorrelationReport, Extractor
 from perfsage_jmeter_mcp.generator import elements
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
@@ -31,7 +31,11 @@ def _extractor_element(extractor: Extractor) -> ET.Element:
         return elements.regex_extractor(extractor)
     if extractor.kind == "boundary":
         return elements.boundary_extractor(extractor)
-    raise ValueError(f"unsupported extractor kind: {extractor.kind}")
+    raise errors.ScriptGenerationError(
+        attempted="build extractor element",
+        failure="unsupported extractor kind",
+        values={"kind": extractor.kind},
+    )
 
 
 def _extractors_by_source(report: CorrelationReport) -> dict[int, list[Extractor]]:

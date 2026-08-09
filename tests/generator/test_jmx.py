@@ -3,10 +3,16 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
+from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.correlator import engine
-from perfsage_jmeter_mcp.generator.jmx import build_jmx, write_jmx
+from perfsage_jmeter_mcp.correlator.engine import Extractor
+from perfsage_jmeter_mcp.generator import elements
+from perfsage_jmeter_mcp.generator.jmx import _extractor_element, build_jmx, write_jmx
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
 from perfsage_jmeter_mcp.recorder import har
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest
 
 FIXTURE = Path(__file__).parents[1] / "recorder" / "fixtures" / "login_flow.har"
 
@@ -126,3 +132,50 @@ def test_write_jmx_creates_a_file_that_parses(tmp_path: Path) -> None:
 
     assert written == target
     ET.parse(target)
+
+
+def test_unknown_extractor_kind_raises_script_generation_error() -> None:
+    extractor = Extractor(kind="xpath", variable="x", expression="//x")
+
+    with pytest.raises(errors.ScriptGenerationError) as exc_info:
+        _extractor_element(extractor)
+
+    err = exc_info.value
+    assert err.attempted
+    assert err.failure
+    assert err.values.get("kind") == "xpath"
+
+
+def test_http_sampler_keeps_query_params_when_body_is_set() -> None:
+    request = CapturedRequest(
+        index=0,
+        method="POST",
+        url="https://shop.perfsage.test/items?session_id=abc&sort=desc",
+        headers={"Content-Type": "application/json"},
+        query={"session_id": "abc", "sort": "desc"},
+        body='{"sku":"x"}',
+        mime_type="application/json",
+        response=None,
+        started_at=0.0,
+    )
+
+    sampler = elements.http_sampler(request)
+    xml = ET.tostring(sampler, encoding="unicode")
+
+    assert 'name="HTTPSampler.postBodyRaw"' in xml
+    assert ">{\"sku\":\"x\"}<" in xml or ">{&quot;sku&quot;:&quot;x&quot;}<" in xml
+    names = {
+        prop.text
+        for prop in sampler.findall(".//stringProp[@name='Argument.name']")
+        if prop.text is not None
+    }
+    assert {"session_id", "sort"} <= names
+    values = {
+        (name_el.text, value_el.text)
+        for arg in sampler.findall(".//elementProp[@elementType='HTTPArgument']")
+        for name_el in [arg.find("./stringProp[@name='Argument.name']")]
+        for value_el in [arg.find("./stringProp[@name='Argument.value']")]
+        if name_el is not None and name_el.text is not None and value_el is not None
+    }
+    assert ("session_id", "abc") in values
+    assert ("sort", "desc") in values
