@@ -78,13 +78,18 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `ValueSignature(kind, confidence)` — frozen dataclass; seven KIND_* constants
 - Classification is first-match-wins: uuid → jwt → hex → base64 → opaque → numeric_id → static
 - `_RE_BASE64` uses full standard + url-safe charset (`[A-Za-z0-9+/\-_=]+`); path-like strings filtered by `_path_like()`
-- `_path_like(value)`: leading `/` → path; `+` anywhere → base64; ends `=` → base64; all segments ≤ 16 chars → path
-- Known limitation: std-base64 with `/`, no `+`/`=`, all segments ≤ 16 chars → classified as static (false negative, documented)
-- Opaque guard: length ≥ 12, has letters AND digits, no whitespace, no `/`, no `%NN` sequence
-- `_RE_PERCENT = re.compile(r"%[0-9A-Fa-f]{2}")` — guards opaque branch against percent-encoded user strings
-- Base64 guard: length ≥ 20 AND (has digit OR has uppercase) AND not `_path_like()` — rejects pure-lowercase words
-- `CONFIDENCE_FLOOR = 0.6`; `is_dynamic(value, floor=CONFIDENCE_FLOOR) -> bool`
-- All regexes precompiled at module level
+- Opaque guard: length ≥ 12, letters+digits, no whitespace/`/`/`%NN`; `CONFIDENCE_FLOOR = 0.6`
+- Known limitation: std-base64 with `/`, no `+`/`=`, all segments ≤ 16 → static (false negative)
+
+## correlator.engine Conventions
+- `Extractor`/`Correlation`/`CorrelationReport` frozen dataclasses; `to_dict()` hand-written (tuples→lists)
+- `correlate(flow, *, floor=CONFIDENCE_FLOOR)`; earliest response wins; values < 4 chars skipped
+- Set-Cookie → `cookie_managed` (no extractor); JSON → JSONPath; HTML `name=` → regex; else boundary (20 chars)
+- Substring safety: whole query/header/JSON-string/path-segment, or `Bearer <value>` — never arbitrary substring
+- Confidence: `signatures.classify` + path-segment boost (≥0.7) + dynamic-name boost (≥0.65); `<floor` → suggestions
+- Fixture `cart_id`=`c-9931` is shape-static; path/`_id` boosts put it in correlations (required by Task 7/8 tests)
+- `apply(flow, report)` rewrites correlations only, longest value first, into `${variable}`
+
 
 ## TDD
 - Write failing test first, observe RED, then implement minimum code for GREEN
