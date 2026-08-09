@@ -47,6 +47,9 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Streaming CSV JTL (`DictReader`); required `timeStamp`/`elapsed`/`label`/`success`; `thread_count`←`allThreads`
 - `percentile`: `rank=fraction*(n-1)` linear interpolate; `duration` fallback 1.0; `tail_ratio=p99/p50` (0 if p50=0)
 - Overall label `"overall"`; always expose p95+p99; `RollingWindow` deque vs newest; gateway streak 502/503/504
+- SLO keys `slo.global.<metric>` / `slo.label.<name>.<metric>`; label parse via `rpartition(".")`; latency+error_rate `<=`, throughput `>=`
+- `evaluate`: absent label fails ("never ran"); empty defs → 100% pass; `compliance_pct` 1 decimal; msgs name observed+threshold
+- Bottlenecks: error (>5% critical), slow p95 (3×→high), tail_ratio, max>10×p95 outlier; sort severity then p95 desc; clean→1 info (p95+p99)
 
 ## runner / guardrails
 - Always-on; relax ok; loose bounds (`error_rate>0.5`, `p95>120000`) need `acknowledged_risk` (design: `i_understand_the_risk`)
