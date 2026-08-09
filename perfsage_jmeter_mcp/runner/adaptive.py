@@ -219,7 +219,8 @@ def discover_workload(config: DiscoveryConfig, step_runner: StepRunner) -> Disco
         steps.append(step)
 
         if run.status == "aborted_by_guardrail":
-            return _build_outcome(steps, knee=None, stop_reason="guardrail", config=config)
+            knee = detect_knee(steps, config)
+            return _build_outcome(steps, knee=knee, stop_reason="guardrail", config=config)
 
         if step.error_rate > 0.5:
             return _build_outcome(steps, knee=None, stop_reason="error_rate", config=config)
