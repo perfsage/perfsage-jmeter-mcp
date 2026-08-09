@@ -6,7 +6,9 @@ import io
 import os
 import shutil
 import subprocess
+import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,7 @@ from perfsage_jmeter_mcp.env.provision import ProvisionResult
 from perfsage_jmeter_mcp.runner import command, guardrails
 
 _STDOUT_TAIL_CHARS = 4000
+_STREAM_BUFFER_CHARS = 65536
 _TERMINATE_WAIT_SECONDS = 30.0
 
 
@@ -95,45 +98,168 @@ class RunResult:
         }
 
 
+class _BoundedStream:
+    """Thread-safe rolling text buffer exposed like a readable stream for tails."""
+
+    def __init__(self, max_chars: int = _STREAM_BUFFER_CHARS) -> None:
+        self._chunks: deque[str] = deque()
+        self._size = 0
+        self._max_chars = max_chars
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def write(self, data: str) -> None:
+        if not data:
+            return
+        with self._lock:
+            self._chunks.append(data)
+            self._size += len(data)
+            while self._size > self._max_chars and self._chunks:
+                dropped = self._chunks.popleft()
+                self._size -= len(dropped)
+                if self._size < self._max_chars and self._size + len(dropped) > self._max_chars:
+                    keep = self._max_chars - self._size
+                    if keep > 0:
+                        self._chunks.appendleft(dropped[-keep:])
+                        self._size += keep
+
+    def read(self, size: int = -1) -> str:
+        with self._lock:
+            text = "".join(self._chunks)
+            if size is not None and size >= 0:
+                return text[:size]
+            return text
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        # Compatible with _stream_tail's seek(0) before read(); buffer is always full snapshot.
+        del offset, whence
+        return 0
+
+    def close(self) -> None:
+        self._closed = True
+
+
+class _DrainingProcess:
+    """Wraps Popen and drains stdout/stderr on background threads into bounded buffers."""
+
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        self._process = process
+        self.stdout = _BoundedStream()
+        self.stderr = _BoundedStream()
+        self._threads = [
+            threading.Thread(
+                target=self._drain,
+                args=(process.stdout, self.stdout),
+                name="perfsage-stdout-drain",
+                daemon=True,
+            ),
+            threading.Thread(
+                target=self._drain,
+                args=(process.stderr, self.stderr),
+                name="perfsage-stderr-drain",
+                daemon=True,
+            ),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    @staticmethod
+    def _drain(source: Any, sink: _BoundedStream) -> None:
+        if source is None:
+            sink.close()
+            return
+        try:
+            while True:
+                chunk = source.read(4096)
+                if not chunk:
+                    break
+                sink.write(chunk if isinstance(chunk, str) else chunk.decode("utf-8", "replace"))
+        finally:
+            with contextlib.suppress(OSError):
+                source.close()
+            sink.close()
+
+    def poll(self) -> int | None:
+        return self._process.poll()
+
+    def terminate(self) -> None:
+        self._process.terminate()
+
+    def kill(self) -> None:
+        self._process.kill()
+
+    def wait(self, timeout: float | None = None) -> int:
+        code = self._process.wait(timeout=timeout)
+        for thread in self._threads:
+            thread.join(timeout=1.0)
+        return code
+
+
 def tail_samples(path: Path, offset: int) -> tuple[list[Sample], int]:
     if not path.is_file():
         return [], offset
-
-    text = path.read_text(encoding="utf-8")
     if offset < 0:
         offset = 0
-    if offset > len(text):
-        return [], offset
 
-    header_newline = text.find("\n")
-    if header_newline < 0:
-        return [], offset
-
-    header_line = text[:header_newline]
-    fieldnames = next(csv.reader([header_line]))
-
-    chunk = text[offset:]
-    if not chunk:
-        return [], offset
-
-    if not chunk.endswith("\n"):
-        last_newline = chunk.rfind("\n")
-        if last_newline < 0:
+    with path.open("rb") as handle:
+        header_line = handle.readline()
+        if not header_line.endswith(b"\n"):
             return [], offset
-        chunk = chunk[: last_newline + 1]
+        try:
+            header_text = header_line.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise errors.AnalysisError(
+                attempted="tail jtl samples",
+                failure="jtl header is not valid utf-8",
+                values={"path": str(path)},
+            ) from exc
+        fieldnames = next(csv.reader([header_text.rstrip("\n")]))
+        header_end = handle.tell()
 
-    new_offset = offset + len(chunk)
-    data_chunk = chunk
-    if offset == 0:
-        first_newline = chunk.find("\n")
-        data_chunk = chunk[first_newline + 1 :] if first_newline >= 0 else ""
+        if offset == 0:
+            read_from = 0
+            handle.seek(header_end)
+        elif offset > header_end:
+            read_from = offset
+            handle.seek(offset)
+        else:
+            # Offset lands inside the header; resume after header to avoid re-parsing it.
+            read_from = header_end
+            handle.seek(header_end)
 
-    if not data_chunk:
-        return [], new_offset
+        raw = handle.read()
+        if not raw:
+            return [], max(offset, header_end) if offset == 0 else offset
 
-    reader = csv.DictReader(io.StringIO(data_chunk), fieldnames=fieldnames)
-    samples = [jtl._sample_from_row(row) for row in reader]
-    return samples, new_offset
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise errors.AnalysisError(
+                attempted="tail jtl samples",
+                failure="jtl data is not valid utf-8",
+                values={"path": str(path), "offset": offset},
+            ) from exc
+
+        if not text.endswith("\n"):
+            last_newline = text.rfind("\n")
+            if last_newline < 0:
+                return [], offset if offset != 0 else header_end
+            text = text[: last_newline + 1]
+
+        consumed = len(text.encode("utf-8"))
+        if offset == 0:
+            new_offset = header_end + consumed
+            data_chunk = text
+        else:
+            new_offset = read_from + consumed
+            data_chunk = text
+
+        if not data_chunk:
+            return [], new_offset
+
+        reader = csv.DictReader(io.StringIO(data_chunk), fieldnames=fieldnames)
+        samples = [jtl._sample_from_row(row) for row in reader]
+        return samples, new_offset
 
 
 def run_test(
@@ -160,6 +286,7 @@ def run_test(
     argv = _build_argv(
         request=request,
         provision=provision,
+        paths=paths,
         results_path=results_path,
         html_report=html_report,
         execution_mode=execution_mode,
@@ -229,6 +356,7 @@ def _build_argv(
     *,
     request: RunRequest,
     provision: ProvisionResult,
+    paths: config.PerfSagePaths,
     results_path: Path,
     html_report: Path | None,
     execution_mode: str,
@@ -241,6 +369,7 @@ def _build_argv(
             workdir=request.workdir,
             report_dir=html_report,
             properties=request.properties,
+            runs_dir=paths.runs,
         )
 
     executable = provision.report.jmeter.executable
@@ -271,14 +400,16 @@ def _child_environment(provision: ProvisionResult) -> dict[str, str]:
 
 
 def _default_launcher(argv: list[str], cwd: Path, env: Mapping[str, str]) -> ProcessHandle:
-    return subprocess.Popen(
+    process = subprocess.Popen(
         argv,
         cwd=cwd,
         env=dict(env),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        bufsize=1,
     )
+    return _DrainingProcess(process)
 
 
 def _feed_new_samples(

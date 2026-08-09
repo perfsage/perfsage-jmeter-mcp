@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import sys
+import time
 from pathlib import Path
 
 from perfsage_jmeter_mcp import config
@@ -205,6 +207,64 @@ def test_docker_mode_builds_a_docker_command(tmp_path: Path) -> None:
     assert result.argv[0] == "docker"
 
 
+def test_docker_mode_mounts_runs_when_outside_workdir(tmp_path: Path) -> None:
+    workdir = tmp_path / "workdir"
+    root = tmp_path / "perfsage"
+    workdir.mkdir()
+    request = _request(workdir)
+    captured: dict[str, object] = {}
+
+    def launcher(argv: list[str], cwd: Path, env: dict[str, str]) -> executor.ProcessHandle:
+        captured["argv"] = argv
+        return FakeProcess(root / "runs" / "run-1" / "results.jtl", [_row(0)])
+
+    result = executor.run_test(
+        request,
+        provision=_provision_result(tmp_path, mode="docker"),
+        paths=config.PerfSagePaths.for_root(root),
+        launcher=launcher,
+        poll_interval=0,
+    )
+
+    argv = result.argv
+    assert isinstance(captured["argv"], list)
+    runs_mount = f"{root / 'runs'}:/runs"
+    assert "-v" in argv
+    assert runs_mount in argv
+    assert result.results_path == root / "runs" / "run-1" / "results.jtl"
+
+
+def test_default_launcher_drains_large_stdout_without_deadlock(tmp_path: Path) -> None:
+    flood = (
+        "import sys\n"
+        "chunk = b'x' * 65536\n"
+        "for _ in range(64):\n"
+        "    sys.stdout.buffer.write(chunk)\n"
+        "    sys.stdout.buffer.flush()\n"
+        "    sys.stderr.write('boom\\n')\n"
+        "    sys.stderr.flush()\n"
+    )
+    process = executor._default_launcher([sys.executable, "-c", flood], tmp_path, {})
+    try:
+        deadline = time.monotonic() + 10.0
+        while process.poll() is None:
+            if time.monotonic() > deadline:
+                process.kill()
+                process.wait(timeout=5)
+                raise AssertionError("default launcher deadlocked on large PIPE output")
+            time.sleep(0.05)
+
+        assert process.wait(timeout=1) == 0
+        stderr_tail = executor._stream_tail(process.stderr)
+        assert "boom" in stderr_tail
+        stdout_tail = executor._stream_tail(process.stdout)
+        assert stdout_tail  # drained buffer retained a tail
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def test_nonzero_exit_without_a_breach_is_a_failure(tmp_path: Path) -> None:
     request = _request(tmp_path)
 
@@ -244,3 +304,18 @@ def test_tail_samples_resumes_from_the_offset(tmp_path: Path) -> None:
 
     assert len(samples) == 1
     assert samples[0].timestamp_ms == 1735689601000
+
+
+def test_tail_samples_seeks_from_offset_without_rereading_prefix(tmp_path: Path) -> None:
+    results = tmp_path / "r.jtl"
+    prefix = HEADER + "".join(_row(i) for i in range(50))
+    results.write_text(prefix)
+    _, offset = executor.tail_samples(results, 0)
+    with results.open("a") as handle:
+        handle.write(_row(50))
+
+    samples, new_offset = executor.tail_samples(results, offset)
+
+    assert len(samples) == 1
+    assert samples[0].timestamp_ms == 1735689600000 + 50 * 1000
+    assert new_offset == offset + len(_row(50))

@@ -61,3 +61,20 @@ def test_docker_argv_rejects_paths_outside_the_mounted_workdir() -> None:
             Path("/w/r.jtl"),
             workdir=Path("/w"),
         )
+
+
+def test_docker_argv_mounts_runs_dir_when_results_outside_workdir() -> None:
+    argv = command.build_docker_argv(
+        command.DEFAULT_DOCKER_IMAGE,
+        Path("/w/p.jmx"),
+        Path("/perfsage/runs/run-1/results.jtl"),
+        workdir=Path("/w"),
+        report_dir=Path("/perfsage/runs/run-1/html"),
+        runs_dir=Path("/perfsage/runs"),
+    )
+
+    assert "-v" in argv
+    assert f"{Path('/perfsage/runs')}:/runs" in argv or "/perfsage/runs:/runs" in argv
+    assert "/runs/run-1/results.jtl" in argv
+    assert "/runs/run-1/html" in argv
+    assert argv.count("-v") == 2
