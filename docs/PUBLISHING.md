@@ -19,14 +19,19 @@ Every push/PR to `main` runs [`.github/workflows/ci.yml`](../.github/workflows/c
 
 ### One-time PyPI trusted publisher setup
 
-1. Sign in at https://pypi.org (project owner for `perfsage`).
-2. Create the project if it does not exist yet (first upload can also pending-publish from the GitHub Action).
-3. Open **Publishing** → **Add a new pending publisher** (or project → Publishing):
+The first `v0.2.0` publish failed with `invalid-publisher` until this is configured.
+
+1. Sign in at https://pypi.org as the `perfsage` project owner.
+2. Open https://pypi.org/manage/account/publishing/ → **Add a new pending publisher** (project does not exist yet):
+   - PyPI Project Name: `perfsage-jmeter-mcp`
    - Owner: `perfsage`
    - Repository: `perfsage-jmeter-mcp`
    - Workflow name: `publish.yml`
    - Environment name: `pypi`
-4. In GitHub → Settings → Environments → create environment `pypi` (optional reviewers).
+3. GitHub environment `pypi` is already created on the repo.
+4. Re-run the failed publish workflow (or `gh release delete v0.2.0 && gh release create v0.2.0 …`, or Actions → Publish to PyPI → `confirm=publish`).
+
+Alternative: create a PyPI API token and add GitHub Actions secret `PYPI_API_TOKEN`, then we can switch the workflow to token auth.
 
 ### Manual dispatch
 
