@@ -150,10 +150,18 @@ def thread_group(profile: WorkloadProfile) -> ET.Element:
     )
     _string_prop(el, "ThreadGroup.on_sample_error", "continue")
     el.append(_loop_controller(profile.loops))
-    _string_prop(el, "ThreadGroup.num_threads", str(profile.threads))
+    _string_prop(
+        el,
+        "ThreadGroup.num_threads",
+        f"${{__P(perfsage.threads,{profile.threads})}}",
+    )
     _string_prop(el, "ThreadGroup.ramp_time", str(profile.ramp_up_seconds))
     _bool_prop(el, "ThreadGroup.scheduler", True)
-    _string_prop(el, "ThreadGroup.duration", str(profile.duration_seconds))
+    _string_prop(
+        el,
+        "ThreadGroup.duration",
+        f"${{__P(perfsage.duration,{profile.duration_seconds})}}",
+    )
     _string_prop(el, "ThreadGroup.delay", "")
     _bool_prop(el, "ThreadGroup.same_user_on_next_iteration", True)
     return el
@@ -168,14 +176,22 @@ def _stepping_thread_group(profile: WorkloadProfile) -> ET.Element:
         testname="jp@gc - Stepping Thread Group",
     )
     _string_prop(el, "ThreadGroup.on_sample_error", "continue")
-    _string_prop(el, "ThreadGroup.num_threads", str(profile.threads))
+    _string_prop(
+        el,
+        "ThreadGroup.num_threads",
+        f"${{__P(perfsage.threads,{profile.threads})}}",
+    )
     _string_prop(el, "Threads initial delay", "0")
     _string_prop(el, "Start users count", str(step))
     _string_prop(el, "Start users count burst", "0")
     _string_prop(el, "Start users period", str(profile.ramp_up_seconds))
     _string_prop(el, "Stop users count", str(step))
     _string_prop(el, "Stop users period", "1")
-    _string_prop(el, "flighttime", str(profile.duration_seconds))
+    _string_prop(
+        el,
+        "flighttime",
+        f"${{__P(perfsage.duration,{profile.duration_seconds})}}",
+    )
     _string_prop(el, "rampUp", "0")
     el.append(_loop_controller(-1))
     return el

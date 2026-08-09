@@ -42,6 +42,14 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 ## generator Conventions
 - `WorkloadProfile` fixed/ramp/stress; sibling-`hashTree`; SteppingThreadGroup for stress
 - Body: `postBodyRaw` + unnamed body; query on `HTTPSampler.path` (never named Arguments under postBodyRaw)
+- Thread/duration emit `${__P(perfsage.threads,N)}` / `${__P(perfsage.duration,N)}` for discovery overrides
+
+## MCP server
+- Pin `mcp[cli]>=1.2,<2` (FastMCP); CLI `perfsage-jmeter-mcp` → `__main__:main`
+- Tools wrap `PerfSageError` → `{"ok": False, "error": {...}}`; success merges `ok: True`
+- `run_test`/`discover_workload` call `ensure_environment` first; record via `RunStore`
+- Guardrail MCP alias: `i_understand_the_risk` → `acknowledged_risk`
+- Ignore upstream `IncompleteFieldDefinitionWarning` under pytest `filterwarnings`
 
 ## analytics Conventions
 - Streaming CSV JTL (`DictReader`); required `timeStamp`/`elapsed`/`label`/`success`; `thread_count`←`allThreads`
@@ -50,6 +58,8 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - SLO keys `slo.global.<metric>` / `slo.label.<name>.<metric>`; label parse via `rpartition(".")`; latency+error_rate `<=`, throughput `>=`
 - `evaluate`: absent label fails ("never ran"); empty defs → 100% pass; `compliance_pct` 1 decimal; msgs name observed+threshold
 - Bottlenecks: error (>5% critical), slow p95 (3×→high), tail_ratio, max>10×p95 outlier; sort severity then p95 desc; clean→1 info (p95+p99)
+- Reveal/SignalPilot: inject `CommandRunner`; exit 127 → `available=False` + repo URL in `detail` (no silent fallback); other non-zero → `AnalysisError`
+- Report verdict: SLO fail → critical finding → high finding → PASS with p95/p99/throughput/samples; Markdown leads with verdict; avg always beside p95+p99; write `report.{md,html,json}`
 
 ## runner / guardrails
 - Always-on; relax ok; loose bounds (`error_rate>0.5`, `p95>120000`) need `acknowledged_risk` (design: `i_understand_the_risk`)

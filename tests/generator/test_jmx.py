@@ -55,8 +55,8 @@ def test_thread_group_carries_the_workload_profile() -> None:
     assert group is not None
     num_threads = group.find("./stringProp[@name='ThreadGroup.num_threads']")
     duration = group.find("./stringProp[@name='ThreadGroup.duration']")
-    assert num_threads is not None and num_threads.text == "10"
-    assert duration is not None and duration.text == "60"
+    assert num_threads is not None and num_threads.text == "${__P(perfsage.threads,10)}"
+    assert duration is not None and duration.text == "${__P(perfsage.duration,60)}"
 
 
 def test_every_application_request_becomes_a_sampler() -> None:
