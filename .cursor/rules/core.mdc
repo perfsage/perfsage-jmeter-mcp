@@ -90,6 +90,12 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Fixture `cart_id`=`c-9931` is shape-static; path-segment floor alone puts it in correlations (required by Task 7/8 tests)
 - `apply(flow, report)` rewrites correlations only, longest value first, into `${variable}`
 
+## generator Conventions
+- `WorkloadProfile` frozen dataclass; strategies `fixed`/`ramp`/`stress`; `validate()` raises `ScriptGenerationError` for non-positive threads/duration; hand-written `to_dict()`/`from_dict()`
+- JMeter XML sibling-`hashTree` via `_append(parent, element, children)`; every element has `guiclass`/`testclass`/`testname`/`enabled="true"`
+- `build_jmx` emits `jmeterTestPlan` with `jmeter="5.6.3"`; stock `ThreadGroup`+scheduler for fixed/ramp; `kg.apc.jmeter.threads.SteppingThreadGroup` for stress
+- Extractors attach under source sampler (`JSONPostProcessor`/`RegexExtractor`/`BoundaryExtractor`); CookieManager when `report.cookie_managed` non-empty; ResponseAssertion equals (test_type=8) by default
+- `${__P(perfsage.threads|duration)}` is Task 15, not Task 8
 
 ## TDD
 - Write failing test first, observe RED, then implement minimum code for GREEN
