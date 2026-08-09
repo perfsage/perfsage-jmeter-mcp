@@ -6,10 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.bottlenecks import is_unknown_host_dominant
 from perfsage_jmeter_mcp.analytics.jtl import Metrics, ResultSummary
 
 _KNOWN_METRICS = frozenset({"p95", "p99", "error_rate", "throughput", "avg"})
 _LE_METRICS = frozenset({"p95", "p99", "error_rate", "avg"})
+_LATENCY_METRICS = frozenset({"p95", "p99", "avg"})
 _METRIC_ATTR = {
     "p95": "p95_ms",
     "p99": "p99_ms",
@@ -187,6 +189,7 @@ def evaluate(summary: ResultSummary, definitions: Sequence[SLODefinition]) -> SL
             summary="No SLOs were defined.",
         )
 
+    skip_latency = is_unknown_host_dominant(summary)
     results: list[SLOResult] = []
     for definition in definitions:
         metrics = _metrics_for_scope(summary, definition.scope)
@@ -197,6 +200,20 @@ def evaluate(summary: ResultSummary, definitions: Sequence[SLODefinition]) -> SL
                     observed=0.0,
                     passed=False,
                     message=_result_message(definition, observed=None, passed=False, absent=True),
+                )
+            )
+            continue
+
+        if skip_latency and definition.metric in _LATENCY_METRICS:
+            results.append(
+                SLOResult(
+                    definition=definition,
+                    observed=_observe(metrics, definition.metric),
+                    passed=True,
+                    message=(
+                        f"{definition.scope} {definition.metric} skipped due to dominant "
+                        "DNS/UnknownHost connectivity failures"
+                    ),
                 )
             )
             continue

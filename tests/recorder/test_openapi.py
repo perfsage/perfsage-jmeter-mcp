@@ -72,6 +72,20 @@ def test_document_without_a_server_or_base_url_raises(tmp_path: Path) -> None:
     assert "base url" in str(excinfo.value).lower()
 
 
+def test_empty_object_fails_for_missing_openapi_structure_before_base_url(
+    tmp_path: Path,
+) -> None:
+    document = tmp_path / "empty.json"
+    document.write_text("{}")
+
+    with pytest.raises(errors.RecordingError) as excinfo:
+        openapi.load_openapi(document)
+
+    message = str(excinfo.value).lower()
+    assert "openapi" in message or "paths" in message
+    assert "base url" not in message
+
+
 def test_server_base_path_is_preserved_in_the_request_url() -> None:
     flow = openapi.load_openapi(FIXTURE)
 

@@ -62,8 +62,9 @@ Diagnose and heal the local JMeter runtime.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `allow_download` | bool | `true` | When false, skip downloads and only reuse existing managed installs |
+| `force_docker` | bool | `false` | When true and Docker is available, set `execution_mode=docker` even if native is ready; fails closed if Docker is missing |
 
-**Example call:** `ensure_environment(allow_download=true)`
+**Example call:** `ensure_environment(allow_download=true, force_docker=false)`
 
 **Example response:**
 

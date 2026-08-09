@@ -114,6 +114,48 @@ def test_instructions_name_the_environment_gate_and_the_asf_trademark() -> None:
     assert "Apache Software Foundation" in app.SERVER_INSTRUCTIONS
 
 
+def test_workload_aliases_map_and_unknown_keys_raise() -> None:
+    from perfsage_jmeter_mcp import errors
+
+    profile = app._workload_from_dict(
+        {
+            "profile": "stress",
+            "threads": 5,
+            "duration": 15,
+            "ramp_seconds": 2,
+        }
+    )
+    assert profile.strategy == "stress"
+    assert profile.duration_seconds == 15
+    assert profile.ramp_up_seconds == 2
+
+    with pytest.raises(errors.ScriptGenerationError) as excinfo:
+        app._workload_from_dict(
+            {"strategy": "fixed", "threads": 1, "duration_seconds": 10, "bogus": 1}
+        )
+    assert "bogus" in str(excinfo.value)
+
+
+def test_guardrail_aliases_map_and_unknown_keys_raise() -> None:
+    from perfsage_jmeter_mcp import errors
+
+    config_model = app._guardrails_from_dict(
+        {
+            "max_error_rate": 0.1,
+            "max_p95_ms": 2000,
+            "i_understand_the_risk": True,
+        }
+    )
+    assert config_model.error_rate_threshold == 0.1
+    assert config_model.p95_ceiling_ms == 2000.0
+    assert config_model.acknowledged_risk is True
+
+    with pytest.raises(errors.ExecutionError) as excinfo:
+        app._guardrails_from_dict({"max_error_rate": 0.1, "typo_key": True})
+    assert "typo_key" in str(excinfo.value)
+
+
+
 @pytest.mark.anyio
 async def test_every_planned_tool_is_registered(server) -> None:
     names = {tool.name for tool in await server.list_tools()}
@@ -131,6 +173,18 @@ async def test_every_planned_tool_is_registered(server) -> None:
         "correlate_with_signalpilot",
         "compile_report",
     } <= names
+
+
+@pytest.mark.anyio
+async def test_generate_jmx_workload_schema_exposes_strategy_enum(server) -> None:
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    schema = tools["generate_jmx"].inputSchema
+    blob = json.dumps(schema)
+
+    assert "strategy" in blob
+    assert "fixed" in blob and "ramp" in blob and "stress" in blob
+    assert "WorkloadInput" in blob
+    assert '"additionalProperties": false' in blob
 
 
 @pytest.mark.anyio
@@ -159,6 +213,63 @@ async def test_import_traffic_detects_a_har_file(server) -> None:
 
     assert payload["request_count"] == 4
     assert payload["flow"]["source"] == "har"
+    assert "next_action" in payload
+    assert isinstance(payload["next_action"], str) and payload["next_action"]
+    assert payload.get("flow_id")
+    assert Path(payload["flow_path"]).is_file()
+
+
+@pytest.mark.anyio
+async def test_correlate_and_generate_accept_flow_path_string(
+    server, tmp_path: Path
+) -> None:
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    correlated = await _call(
+        server,
+        "correlate_flow",
+        {"flow": imported["flow_path"]},
+    )
+    assert correlated["ok"] is True
+    assert Path(correlated["flow_path"]).is_file()
+
+    generated = await _call(
+        server,
+        "generate_jmx",
+        {
+            "flow": correlated["flow_path"],
+            "correlation_report": correlated["report"],
+            "workload": {"strategy": "fixed", "threads": 2, "duration_seconds": 10},
+            "output_path": str(tmp_path / "from-path.jmx"),
+        },
+    )
+    assert generated["ok"] is True
+    assert Path(generated["path"]).is_file()
+
+
+@pytest.mark.anyio
+async def test_import_traffic_compacts_response_bodies_by_default(server) -> None:
+    payload = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    bodies = [req.get("response", {}).get("body") for req in payload["flow"]["requests"]]
+    headers = [req.get("response", {}).get("headers") for req in payload["flow"]["requests"]]
+
+    assert all(body in ("", None) for body in bodies)
+    assert all(hdr == {} or hdr is None for hdr in headers)
+
+
+@pytest.mark.anyio
+async def test_import_traffic_include_response_detail_keeps_bodies(server) -> None:
+    payload = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    bodies = [req["response"]["body"] for req in payload["flow"]["requests"] if req.get("response")]
+
+    assert any(body for body in bodies)
 
 
 @pytest.mark.anyio
@@ -170,8 +281,28 @@ async def test_import_traffic_reports_a_missing_file_without_raising(server) -> 
 
 
 @pytest.mark.anyio
+async def test_import_traffic_rejects_empty_explicit_kind_mismatch(server) -> None:
+    payload = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "kind": "postman"},
+    )
+
+    assert payload["ok"] is False
+    assert payload["error"]["type"] == "RecordingError"
+    assert "0" in payload["error"]["failure"] or "empty" in payload["error"]["failure"].lower()
+    assert "kind" in json.dumps(payload["error"]).lower() or "postman" in json.dumps(
+        payload["error"]
+    ).lower()
+
+
+@pytest.mark.anyio
 async def test_the_scripting_pipeline_produces_a_jmx_file(server, tmp_path: Path) -> None:
-    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
     correlated = await _call(server, "correlate_flow", {"flow": imported["flow"]})
     generated = await _call(
         server,
@@ -263,6 +394,24 @@ async def test_malformed_correlation_report_returns_ok_false_not_tool_error(serv
 
 
 @pytest.mark.anyio
+async def test_run_test_missing_plan_returns_ok_false(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provision, "ensure_environment", lambda paths, **kwargs: _fake_provision(tmp_path))
+
+    payload = await _call(
+        server,
+        "run_test",
+        {"plan_path": str(tmp_path / "absent.jmx")},
+    )
+
+    assert payload["ok"] is False
+    assert payload["error"]["type"] == "ExecutionError"
+    assert "absent.jmx" in json.dumps(payload["error"])
+    assert payload.get("status") != "failed"
+
+
+@pytest.mark.anyio
 async def test_run_test_calls_ensure_environment_and_includes_provisioning(
     server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -297,6 +446,56 @@ async def test_run_test_calls_ensure_environment_and_includes_provisioning(
     assert payload["ok"] is True
     assert payload["provisioning"]["ready"] is True
     assert payload["provisioning"]["execution_mode"] == "native"
+
+
+@pytest.mark.anyio
+async def test_run_test_honors_optional_run_id(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = tmp_path / "plan.jmx"
+    plan.write_text("<jmeterTestPlan/>")
+    monkeypatch.setattr(
+        provision, "ensure_environment", lambda paths, **kwargs: _fake_provision(tmp_path)
+    )
+
+    def fake_run_test(
+        request: executor.RunRequest,
+        *,
+        provision: provision.ProvisionResult,
+        paths: config.PerfSagePaths,
+        **kwargs: object,
+    ) -> executor.RunResult:
+        results = paths.runs / request.run_id / "results.jtl"
+        results.parent.mkdir(parents=True, exist_ok=True)
+        results.write_text(JTL.read_text(encoding="utf-8"), encoding="utf-8")
+        return _fake_run_result(request.plan, request.run_id, results)
+
+    monkeypatch.setattr(executor, "run_test", fake_run_test)
+
+    payload = await _call(
+        server,
+        "run_test",
+        {"plan_path": str(plan), "run_id": "qa-custom_1"},
+    )
+
+    assert payload["ok"] is True
+    assert payload["run_id"] == "qa-custom_1"
+    assert (tmp_path / "runs" / "qa-custom_1" / "run.json").is_file()
+
+    collision = await _call(
+        server,
+        "run_test",
+        {"plan_path": str(plan), "run_id": "qa-custom_1"},
+    )
+    assert collision["ok"] is False
+
+    overwrite = await _call(
+        server,
+        "run_test",
+        {"plan_path": str(plan), "run_id": "qa-custom_1", "overwrite": True},
+    )
+    assert overwrite["ok"] is True
+    assert overwrite["run_id"] == "qa-custom_1"
 
 
 @pytest.mark.anyio
@@ -357,3 +556,36 @@ async def test_discover_workload_calls_ensure_environment_and_compile_report_reh
     assert compiled["report"]["discovery"] is not None
     assert compiled["report"]["discovery"]["stop_reason"] == discovered["stop_reason"]
     assert compiled["report"]["discovery"]["steps"]
+
+
+def test_discovery_results_path_prefers_knee_when_requested(tmp_path: Path) -> None:
+    paths = config.PerfSagePaths.for_root(tmp_path)
+    paths.ensure()
+    run_id = "discover-knee"
+    knee_jtl = paths.runs / f"{run_id}-step-1" / "results.jtl"
+    last_jtl = paths.runs / f"{run_id}-step-2" / "results.jtl"
+    knee_jtl.parent.mkdir(parents=True)
+    last_jtl.parent.mkdir(parents=True)
+    knee_jtl.write_text("knee")
+    last_jtl.write_text("last")
+
+    recorded = {
+        "run_id": run_id,
+        "results_path": str(last_jtl),
+        "steps": [{"step": 1}, {"step": 2}],
+        "knee": {
+            "step": 1,
+            "threads": 5,
+            "throughput_rps": 1,
+            "p95_ms": 1,
+            "p99_ms": 1,
+            "error_rate": 0,
+            "status": "completed",
+        },
+    }
+
+    default_path = app._discovery_results_path(recorded, paths=paths, use_knee_results=False)
+    knee_path = app._discovery_results_path(recorded, paths=paths, use_knee_results=True)
+
+    assert default_path == last_jtl
+    assert knee_path == knee_jtl

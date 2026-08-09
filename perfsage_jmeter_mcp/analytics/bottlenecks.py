@@ -42,6 +42,20 @@ def _evidence(metrics: Metrics, **extra: float) -> dict[str, float]:
     return payload
 
 
+def _unknown_host_count(summary: ResultSummary) -> int:
+    return sum(
+        count
+        for code, count in summary.error_codes.items()
+        if "UnknownHost" in code
+    )
+
+
+def is_unknown_host_dominant(summary: ResultSummary) -> bool:
+    if summary.overall.count <= 0:
+        return False
+    return _unknown_host_count(summary) / summary.overall.count >= 0.5
+
+
 def analyze(
     summary: ResultSummary,
     *,
@@ -50,6 +64,21 @@ def analyze(
     tail_ratio_threshold: float = 4.0,
 ) -> tuple[Finding, ...]:
     findings: list[Finding] = []
+
+    if is_unknown_host_dominant(summary):
+        unknown = _unknown_host_count(summary)
+        findings.append(
+            Finding(
+                severity="critical",
+                category="connectivity",
+                label=summary.overall.label,
+                message=(
+                    f"Dominant DNS/UnknownHost failures ({unknown}/{summary.overall.count} samples); "
+                    "check hostname, VPN/DNS, and that the target is reachable before trusting latency"
+                ),
+                evidence=_evidence(summary.overall, unknown_host_samples=float(unknown)),
+            )
+        )
 
     for metrics in summary.by_label:
         findings.extend(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -22,7 +23,10 @@ PAYLOAD = json.dumps(
 )
 
 
-def test_argv_includes_the_namespace_and_iso_window() -> None:
+def test_argv_includes_the_namespace_and_iso_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(signalpilot, "resolve_signalpilot_bin", lambda: "signalpilot")
     argv = signalpilot.build_argv("shop", 1735689600000, 1735689660000)
 
     assert argv[0] == "signalpilot"
@@ -51,6 +55,29 @@ def test_payload_without_findings_is_an_empty_result() -> None:
 def test_non_json_payload_raises() -> None:
     with pytest.raises(errors.AnalysisError):
         signalpilot.parse_signalpilot_json("not json")
+
+
+def test_resolve_signalpilot_bin_honors_env_and_local_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom = tmp_path / "custom-sp"
+    custom.write_text("#!/bin/sh\n")
+    custom.chmod(0o755)
+    monkeypatch.setenv("SIGNALPILOT_BIN", str(custom))
+
+    assert signalpilot.resolve_signalpilot_bin() == str(custom)
+
+    monkeypatch.delenv("SIGNALPILOT_BIN")
+    local_bin = tmp_path / ".local" / "bin"
+    local = local_bin / "signalpilot"
+    local.parent.mkdir(parents=True)
+    local.write_text("#!/bin/sh\n")
+    local.chmod(0o755)
+    monkeypatch.setattr(signalpilot.shutil, "which", lambda name: None)
+    monkeypatch.setattr(signalpilot, "_candidate_bins", lambda: (local,))
+
+    assert signalpilot.resolve_signalpilot_bin() == str(local)
+    assert signalpilot.build_argv("shop", 0, 1000)[0] == str(local)
 
 
 def test_missing_signalpilot_degrades_gracefully_with_a_pointer_to_the_repo() -> None:

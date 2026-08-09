@@ -258,7 +258,11 @@ def tail_samples(path: Path, offset: int) -> tuple[list[Sample], int]:
             return [], new_offset
 
         reader = csv.DictReader(io.StringIO(data_chunk), fieldnames=fieldnames)
-        samples = [jtl._sample_from_row(row) for row in reader]
+        samples = [
+            sample
+            for sample in (jtl._sample_from_row(row) for row in reader)
+            if sample is not None
+        ]
         return samples, new_offset
 
 
@@ -272,6 +276,21 @@ def run_test(
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
     request.guardrails.validate()
+    plan = request.plan
+    if not plan.is_file():
+        raise errors.ExecutionError(
+            attempted="preflight run_test plan",
+            failure="plan file not found or unreadable",
+            values={"plan_path": str(plan)},
+        )
+    try:
+        plan.open("rb").close()
+    except OSError as exc:
+        raise errors.ExecutionError(
+            attempted="preflight run_test plan",
+            failure="plan file not found or unreadable",
+            values={"plan_path": str(plan), "error": str(exc)},
+        ) from exc
 
     run_dir = paths.runs / request.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -333,6 +352,8 @@ def run_test(
     finished_at = clock()
     summary = _summarize_results(results_path)
     status = _status(breach=breach, timed_out=timed_out, exit_code=exit_code)
+    if html_report is not None and not html_report.is_dir():
+        html_report = None
 
     return RunResult(
         run_id=request.run_id,

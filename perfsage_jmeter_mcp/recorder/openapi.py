@@ -97,6 +97,19 @@ def parse_openapi(
     base_url: str | None,
     name: str,
 ) -> Flow:
+    if "openapi" not in document and "swagger" not in document:
+        raise RecordingError(
+            attempted="parse OpenAPI document",
+            failure="missing openapi/swagger version field",
+            values={"top_level_keys": list(document.keys())},
+        )
+    if "paths" not in document or not isinstance(document.get("paths"), dict):
+        raise RecordingError(
+            attempted="parse OpenAPI document",
+            failure="missing paths object",
+            values={"top_level_keys": list(document.keys())},
+        )
+
     servers: list[dict[str, Any]] = document.get("servers", [])
     if base_url is None and servers:
         base_url = servers[0]["url"]

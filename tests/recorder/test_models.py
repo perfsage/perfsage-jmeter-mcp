@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
 
 
@@ -57,3 +60,10 @@ def test_flow_round_trips_through_a_dict() -> None:
 
 def test_flow_length_is_the_request_count() -> None:
     assert len(Flow(name="f", source="har", requests=(_request(), _request(index=1)))) == 2
+
+
+def test_malformed_flow_dict_raises_recording_error() -> None:
+    with pytest.raises(errors.RecordingError) as excinfo:
+        Flow.from_dict({"not_a_flow": True})
+
+    assert "name" in str(excinfo.value) or "required" in str(excinfo.value).lower()

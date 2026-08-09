@@ -210,12 +210,17 @@ def ensure_environment(
     fetcher: Fetcher | None = None,
     env: Mapping[str, str] | None = None,
     allow_download: bool = True,
+    force_docker: bool = False,
 ) -> ProvisionResult:
     """Detect and heal the JMeter runtime environment.
 
     Never raises for an unprovisionable host — returns a ``ProvisionResult`` whose
     ``actions`` explain any failure.  Only raises on programmer error (e.g. paths
     that cannot be created).
+
+    When ``force_docker`` is true and Docker is available, ``execution_mode`` is
+    ``docker`` even if the native runtime is ready. When Docker is unavailable,
+    returns ``ready=False``.
     """
     effective_runner: CommandRunner = runner if runner is not None else make_runner(30)
     install_runner: CommandRunner = (
@@ -256,6 +261,35 @@ def ensure_environment(
             )
 
     final_report = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
+
+    if force_docker:
+        if final_report.docker_available:
+            actions.append(
+                ProvisionAction(
+                    component="runtime",
+                    action="forced",
+                    detail="force_docker=true; using docker execution_mode",
+                )
+            )
+            return ProvisionResult(
+                report=final_report,
+                actions=tuple(actions),
+                ready=True,
+                execution_mode="docker",
+            )
+        actions.append(
+            ProvisionAction(
+                component="runtime",
+                action="failed",
+                detail="force_docker=true but docker is not available",
+            )
+        )
+        return ProvisionResult(
+            report=final_report,
+            actions=tuple(actions),
+            ready=False,
+            execution_mode="docker",
+        )
 
     if final_report.ready:
         return ProvisionResult(

@@ -33,6 +33,22 @@ def _summary(*labels: jtl.Metrics) -> jtl.ResultSummary:
     )
 
 
+def test_dominant_unknown_host_emits_connectivity_finding() -> None:
+    summary = jtl.ResultSummary(
+        overall=_metrics("overall", error_rate=1.0, errors=10, count=10, p95_ms=0.0, p99_ms=0.0),
+        by_label=(_metrics("GET /", error_rate=1.0, errors=10, count=10, p95_ms=0.0, p99_ms=0.0),),
+        start_ms=0,
+        end_ms=1000,
+        error_codes={"Non HTTP response code: java.net.UnknownHostException": 10},
+    )
+
+    findings = bottlenecks.analyze(summary)
+    connectivity = [f for f in findings if f.category == "connectivity"]
+
+    assert connectivity
+    assert "UnknownHost" in connectivity[0].message or "DNS" in connectivity[0].message
+
+
 def test_error_prone_endpoint_is_reported_as_critical() -> None:
     findings = bottlenecks.analyze(_summary(_metrics("POST /pay", error_rate=0.2, errors=20)))
 
