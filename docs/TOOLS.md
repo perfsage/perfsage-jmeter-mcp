@@ -89,7 +89,39 @@ Diagnose and heal the local JMeter runtime.
       "detail": "All plugins present: jpgc-casutg, jpgc-tst, jpgc-json, jpgc-dummy, perfsage-slo-reporter"
     }
   ],
-  "report": { "...": "same shape as diagnose_environment" }
+  "report": {
+    "platform": { "system": "darwin", "arch": "aarch64" },
+    "java": {
+      "present": true,
+      "home": "/tmp/perfsage-smoke/jdk/current",
+      "executable": "/tmp/perfsage-smoke/jdk/current/bin/java",
+      "major": 21,
+      "supported": true,
+      "detail": "openjdk version \"21.0.12\" 2026-07-21 LTS"
+    },
+    "jmeter": {
+      "present": true,
+      "home": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3",
+      "executable": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter",
+      "version": "5.6.3",
+      "supported": true,
+      "detail": "managed: /tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/bin/jmeter (rc=0)"
+    },
+    "plugins": {
+      "installed": [
+        "jpgc-casutg",
+        "jpgc-tst",
+        "jpgc-json",
+        "jpgc-dummy",
+        "perfsage-slo-reporter"
+      ],
+      "missing": [],
+      "ext_dir": "/tmp/perfsage-smoke/jmeter/apache-jmeter-5.6.3/lib/ext"
+    },
+    "docker_available": false,
+    "ready": true,
+    "problems": []
+  }
 }
 ```
 
@@ -211,12 +243,95 @@ Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
 | `workload` | object | required | `{strategy, threads, duration_seconds, ...}` |
 | `output_path` | str \| null | `null` | Defaults under `~/.perfsage/runs/` |
 
-**Example call:**
+**Example call** (flow/report truncated from `login_flow.har` after `correlate_flow`; two of four requests/correlations shown):
 
 ```json
 {
-  "flow": "<correlated flow>",
-  "correlation_report": "<report>",
+  "flow": {
+    "name": "login_flow",
+    "source": "har",
+    "requests": [
+      {
+        "index": 0,
+        "method": "GET",
+        "url": "https://shop.perfsage.test/login",
+        "headers": { "Accept": "text/html" },
+        "query": {},
+        "body": null,
+        "mime_type": null,
+        "response": {
+          "status": 200,
+          "headers": { "Content-Type": "text/html" },
+          "body": "<html><body><form><input type=\"hidden\" name=\"csrf_token\" value=\"8f14e45fceea167a5a36dedd4bea2543\"></…",
+          "mime_type": "text/html"
+        },
+        "started_at": 1705312800.0
+      },
+      {
+        "index": 1,
+        "method": "POST",
+        "url": "https://shop.perfsage.test/api/auth/login",
+        "headers": { "Content-Type": "application/json" },
+        "query": {},
+        "body": "{\"user\":\"demo\",\"pass\":\"demo\",\"csrf_token\":\"${csrf_token}\"}",
+        "mime_type": "application/json",
+        "response": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json",
+            "Set-Cookie": "SESSION=abc123; Path=/"
+          },
+          "body": "{\"token\":\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.7Hn3\",\"session_id\":\"550e8400-e29b-41d4-a716-446655440…",
+          "mime_type": "application/json"
+        },
+        "started_at": 1705312801.0
+      }
+    ]
+  },
+  "correlation_report": {
+    "correlations": [
+      {
+        "variable": "csrf_token",
+        "value": "8f14e45fceea167a5a36dedd4bea2543",
+        "source_index": 0,
+        "target_indexes": [1],
+        "extractor": {
+          "kind": "regex",
+          "variable": "csrf_token",
+          "expression": "name=\"csrf_token\"\\s+value=\"([^\"]+)\"",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "left_boundary": "",
+          "right_boundary": "",
+          "scope": "body"
+        },
+        "confidence": 0.95,
+        "kind": "hex",
+        "locations": ["body"]
+      },
+      {
+        "variable": "token",
+        "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.7Hn3",
+        "source_index": 1,
+        "target_indexes": [2, 3],
+        "extractor": {
+          "kind": "json",
+          "variable": "token",
+          "expression": "$.token",
+          "match_number": 1,
+          "default_value": "NOT_FOUND",
+          "left_boundary": "",
+          "right_boundary": "",
+          "scope": "body"
+        },
+        "confidence": 0.99,
+        "kind": "jwt",
+        "locations": ["header:Authorization"]
+      }
+    ],
+    "cookie_managed": ["SESSION"],
+    "suggestions": []
+  },
   "workload": {
     "strategy": "fixed",
     "threads": 2,
@@ -253,7 +368,7 @@ Execute a JMX with always-on guardrails. Calls `ensure_environment` first.
 | `plan_path` | str | required | Path to the `.jmx` |
 | `guardrails` | object \| null | defaults | Thresholds; loose bounds need `acknowledged_risk` / `i_understand_the_risk` |
 | `properties` | object \| null | `{}` | Passed as `-Jkey=value` |
-| `generate_html_report` | bool | `true` | JMeter `-e -o` dashboard |
+| `generate_html_report` | bool | `true` | JMeter `-e -o` HTML report directory |
 | `timeout_seconds` | float \| null | `3600` | Wall-clock timeout |
 
 **Example call:** `run_test(plan_path="/tmp/health.jmx", generate_html_report=false, timeout_seconds=60)`
@@ -292,8 +407,21 @@ Find a capacity knee by stepping concurrency via `-Jperfsage.threads`. Calls `en
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `plan_path` | str | required | Path to the `.jmx` |
-| `discovery` | object \| null | defaults | `start_threads`, `step_threads`, `max_threads`, `max_steps`, `hold_seconds`, … |
+| `discovery` | object \| null | defaults | Adaptive ladder config (see fields below) |
 | `guardrails` | object \| null | defaults | Same as `run_test` |
+
+`discovery` object fields (`DiscoveryConfig`):
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `start_threads` | int | `5` | Threads for the first step |
+| `step_threads` | int | `5` | Thread increment per step |
+| `max_threads` | int | `200` | Hard ceiling on concurrency |
+| `max_steps` | int | `12` | Maximum ladder steps |
+| `hold_seconds` | int | `60` | Per-step hold (`-Jperfsage.duration`) |
+| `warmup_seconds` | int | `15` | Warmup inside each hold (must be `< hold_seconds`) |
+| `throughput_gain_floor` | float | `0.05` | Min relative throughput gain before a plateau can be declared |
+| `latency_multiplier` | float | `1.5` | p95 ceiling vs baseline p95 used with the gain floor for knee detection |
 
 **Example call:**
 
@@ -306,7 +434,9 @@ Find a capacity knee by stepping concurrency via `-Jperfsage.threads`. Calls `en
     "max_threads": 2,
     "max_steps": 2,
     "hold_seconds": 3,
-    "warmup_seconds": 0
+    "warmup_seconds": 0,
+    "throughput_gain_floor": 0.05,
+    "latency_multiplier": 1.5
   }
 }
 ```
