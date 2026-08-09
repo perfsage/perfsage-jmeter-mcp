@@ -48,6 +48,11 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `percentile`: `rank=fraction*(n-1)` linear interpolate; `duration` fallback 1.0; `tail_ratio=p99/p50` (0 if p50=0)
 - Overall label `"overall"`; always expose p95+p99; `RollingWindow` deque vs newest; gateway streak 502/503/504
 
+## runner / guardrails
+- Always-on; relax ok; loose bounds (`error_rate>0.5`, `p95>120000`) need `acknowledged_risk` (design: `i_understand_the_risk`)
+- `GuardrailMonitor`: rate rules after `minimum_samples`; gateway streak immediate; first breach only; `>` thresholds
+- Breach msgs name observed + threshold (e.g. `error rate 12.5% … exceeds the 5.0% guardrail`)
+
 ## TDD / Git
 - RED then GREEN; full suite before commit
 - Branch `feat/perfsage-jmeter-mcp`; Conventional Commits
