@@ -1,0 +1,67 @@
+---
+description: Core conventions and decisions for perfsage-jmeter-mcp
+---
+
+# perfsage-jmeter-mcp: Core Rules
+
+## Package
+- Package name: `perfsage-jmeter-mcp`, import name: `perfsage_jmeter_mcp`, CLI: `perfsage-jmeter-mcp`
+- Min Python: 3.10; use `uv run --python 3.12 --extra dev` for all local commands
+- Build backend: hatchling; `readme = "README.md"` must exist or hatchling fails
+
+## Code Style
+- `from __future__ import annotations` at top of every module
+- Type hints on every public function; mypy strict mode must pass
+- ruff line-length 100; select E, F, I, UP, B, SIM, RUF
+- `filterwarnings = ["error"]` — zero warnings in test suite
+
+## Architecture
+- `config.py`: paths + pinned constants only (no logic)
+- `errors.py`: exception hierarchy only
+- `PerfSagePaths`: frozen dataclass with `root` field; sub-paths as @property; never drift
+- All errors inherit `PerfSageError`; message format: `"{attempted}: {failure} (k=v, ...)"`, omit parens when values empty
+
+## Pinned Versions
+- JMeter: 5.6.3, dir name: apache-jmeter-5.6.3
+- JDK feature: 21, accepted range: 17-21 (range(17, 22))
+- Plugins: jpgc-casutg, jpgc-tst, jpgc-json, jpgc-cmn, jpgc-dummy
+
+## Guardrail Defaults
+- Error rate: 0.05, P95 ceiling: 5000 ms, gateway-error streak: 20
+
+## Managed Paths
+- Root: ~/.perfsage/{jdk,jmeter,plugins,runs,cache}
+- Managed Java: `paths.jdk / "current" / "bin" / "java"`
+- Managed JMeter: `paths.jmeter / config.JMETER_DIR_NAME / "bin" / "jmeter"`
+
+## env.detect Conventions
+- Detection is read-only; preference order: managed → env-var (JAVA_HOME/JMETER_HOME) → PATH
+- `CommandRunner: TypeAlias = Callable[[list[str]], tuple[int, str, str]]` — injected for tests
+- `detect_environment(paths, runner=None, env=None)` — `env=None` defaults to `os.environ`
+- `to_dict()` is hand-written (not `dataclasses.asdict`) to keep mypy strict clean
+- Plugin stem matching: strip `jpgc-` prefix from plugin id, check `stem in jar_name.lower()`
+- `ready = java.supported and jmeter.supported and not bool(plugins.missing)`
+
+## env.provision Conventions
+- `ProvisionAction(component, action, detail)` — frozen dataclass; action ∈ {already_satisfied,installed,repaired,fallback,failed}
+- `ProvisionResult(report, actions, ready, execution_mode)` — frozen dataclass with `to_dict()`
+- `ensure_environment` never raises for unprovisionable host; only raises on programmer error
+- Order: detect → java → jmeter → re-detect → plugins → re-detect → docker-fallback
+- Idempotent: if file exists and non-empty, download is skipped
+- Temurin archive for macOS unpacks to `<root>/Contents/Home`; `java_home_of(extracted)` handles this
+- Managed JDK installed to `paths.jdk / "temurin-21"`, symlinked to `paths.jdk / "current"`
+- `jpgc-cmn` is NOT in the JMeter Plugins Manager 1.10 repo; plugin step will fail in real installs
+
+## env.downloader Conventions
+- `Fetcher = Callable[[str, Path], None]`; default streams via httpx with 120s timeout
+- `extract` validates all entries via `Path.is_relative_to(dest_resolved)` before extracting
+- `verify_checksum` accepts ASF-style `"<hash>  <filename>"` strings, compares lowercase
+- `tarfile.extractall` needs `filter="data"` on Python 3.12+ to avoid DeprecationWarning as error
+
+## TDD
+- Write failing test first, observe RED, then implement minimum code for GREEN
+- Run full suite before every commit
+
+## Git
+- Branch: feat/perfsage-jmeter-mcp
+- Commit style: Conventional Commits (`feat:`, `fix:`, `chore:`, etc.)

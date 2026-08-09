@@ -14,7 +14,7 @@
 - Package name `perfsage-jmeter-mcp`, import name `perfsage_jmeter_mcp`, CLI entry point `perfsage-jmeter-mcp`.
 - Apache JMeter target version is exactly `5.6.3`. Java target is Temurin JDK `21`; an existing Java is accepted only when its major version is in the inclusive range 17-21.
 - All managed artifacts live under `~/.perfsage/` (`jdk/`, `jmeter/`, `plugins/`, `runs/`, `cache/`). Never write outside this directory or the caller-supplied working directory. Never modify shell profiles, `JAVA_HOME`, or system package state.
-- Required JMeter plugin set: `jpgc-casutg`, `jpgc-tst`, `jpgc-json`, `jpgc-cmn`, `jpgc-dummy`.
+- Required JMeter plugin set: `jpgc-casutg`, `jpgc-tst`, `jpgc-json`, `jpgc-dummy`, `perfsage-slo-reporter`. Verified against the live JMeter Plugins Manager 1.10 repository: `jpgc-cmn` is NOT an installable plugin id (the common library jar arrives transitively with `jpgc-casutg`), and `perfsage-slo-reporter` 0.1.0 is published there, so the PerfSage SLO Reporter is provisioned by default and the generator's Backend Listener can rely on it.
 - Default guardrails: error rate `0.05`, p95 ceiling `5000` ms, consecutive gateway-error threshold `20`.
 - Every latency figure reported anywhere must include p95 and p99. An average alone is never a valid report field.
 - Errors raise `PerfSageError` subclasses whose message states what was attempted, what failed, and the relevant values. No silent fallbacks: a fallback (for example Docker execution) must be recorded in the returned payload.
@@ -40,7 +40,7 @@
 - Consumes: nothing.
 - Produces:
   - `perfsage_jmeter_mcp.config.PerfSagePaths` — frozen dataclass with fields `root: Path`, `jdk: Path`, `jmeter: Path`, `plugins: Path`, `runs: Path`, `cache: Path`; classmethod `default() -> PerfSagePaths` using `Path.home() / ".perfsage"`; classmethod `for_root(root: Path) -> PerfSagePaths`; method `ensure() -> None` creating all directories.
-  - `perfsage_jmeter_mcp.config` module constants: `JMETER_VERSION = "5.6.3"`, `JMETER_DIR_NAME = "apache-jmeter-5.6.3"`, `JDK_FEATURE_VERSION = 21`, `SUPPORTED_JAVA_RANGE = range(17, 22)`, `REQUIRED_PLUGINS = ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-cmn", "jpgc-dummy")`, `DEFAULT_ERROR_RATE_THRESHOLD = 0.05`, `DEFAULT_P95_CEILING_MS = 5000.0`, `DEFAULT_GATEWAY_ERROR_STREAK = 20`.
+  - `perfsage_jmeter_mcp.config` module constants: `JMETER_VERSION = "5.6.3"`, `JMETER_DIR_NAME = "apache-jmeter-5.6.3"`, `JDK_FEATURE_VERSION = 21`, `SUPPORTED_JAVA_RANGE = range(17, 22)`, `REQUIRED_PLUGINS = ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-dummy", "perfsage-slo-reporter")`, `DEFAULT_ERROR_RATE_THRESHOLD = 0.05`, `DEFAULT_P95_CEILING_MS = 5000.0`, `DEFAULT_GATEWAY_ERROR_STREAK = 20`.
   - `perfsage_jmeter_mcp.errors.PerfSageError(Exception)` base, with subclasses `EnvironmentError_` (exported as `PerfSageEnvironmentError`), `ProvisioningError`, `RecordingError`, `CorrelationError`, `ScriptGenerationError`, `ExecutionError`, `GuardrailAbort`, `AnalysisError`. Base `__init__(self, attempted: str, failure: str, values: dict[str, object] | None = None)` builds `str(exc)` as `"{attempted}: {failure} (values: k=v, k=v)"`, omitting the parenthetical when `values` is empty, and stores `.attempted`, `.failure`, `.values`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -89,7 +89,13 @@ def test_pinned_versions_match_the_spec() -> None:
     assert config.JMETER_DIR_NAME == "apache-jmeter-5.6.3"
     assert config.JDK_FEATURE_VERSION == 21
     assert list(config.SUPPORTED_JAVA_RANGE) == [17, 18, 19, 20, 21]
-    assert config.REQUIRED_PLUGINS == ("jpgc-casutg", "jpgc-tst", "jpgc-json", "jpgc-cmn", "jpgc-dummy")
+    assert config.REQUIRED_PLUGINS == (
+        "jpgc-casutg",
+        "jpgc-tst",
+        "jpgc-json",
+        "jpgc-dummy",
+        "perfsage-slo-reporter",
+    )
 ```
 
 `tests/test_errors.py`:

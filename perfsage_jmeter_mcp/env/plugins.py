@@ -37,6 +37,7 @@ def install_plugins(
     cmdrunner_jar = lib_dir / "cmdrunner-2.3.jar"
 
     download(PLUGIN_MANAGER_URL, manager_jar, fetcher=fetcher)
+    lib_dir.mkdir(parents=True, exist_ok=True)
     download(CMDRUNNER_URL, cmdrunner_jar, fetcher=fetcher)
 
     java_bin = str(java_executable) if java_executable is not None else "java"

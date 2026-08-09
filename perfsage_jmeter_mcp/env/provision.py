@@ -3,13 +3,17 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
-import subprocess
 from collections.abc import Mapping
 from typing import Any
 
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.env import detect
-from perfsage_jmeter_mcp.env.detect import CommandRunner, EnvironmentReport, HostPlatform
+from perfsage_jmeter_mcp.env.detect import (
+    CommandRunner,
+    EnvironmentReport,
+    HostPlatform,
+    make_runner,
+)
 from perfsage_jmeter_mcp.env.downloader import (
     Fetcher,
     download,
@@ -22,13 +26,7 @@ from perfsage_jmeter_mcp.env.downloader import (
 )
 from perfsage_jmeter_mcp.env.plugins import install_plugins
 
-
-def _subprocess_runner(argv: list[str]) -> tuple[int, str, str]:
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-        return result.returncode, result.stdout, result.stderr
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        return 127, "", str(exc)
+_PLUGIN_INSTALL_TIMEOUT = 600  # seconds; plugin jars download from Maven Central
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,7 +87,8 @@ def _provision_java(
 
     feature = config.JDK_FEATURE_VERSION
     url = temurin_url(host_platform, feature)
-    archive_path = paths.cache / f"temurin-{feature}.tar.gz"
+    archive_ext = ".zip" if host_platform.system == "windows" else ".tar.gz"
+    archive_path = paths.cache / f"temurin-{feature}{archive_ext}"
     try:
         download(url, archive_path, fetcher=fetcher)
         extract_root = paths.jdk / f"temurin-{feature}"
@@ -218,7 +217,10 @@ def ensure_environment(
     ``actions`` explain any failure.  Only raises on programmer error (e.g. paths
     that cannot be created).
     """
-    effective_runner: CommandRunner = runner if runner is not None else _subprocess_runner
+    effective_runner: CommandRunner = runner if runner is not None else make_runner(30)
+    install_runner: CommandRunner = (
+        runner if runner is not None else make_runner(_PLUGIN_INSTALL_TIMEOUT)
+    )
     effective_env: Mapping[str, str] = env if env is not None else os.environ
     host_platform = HostPlatform.current()
 
@@ -230,7 +232,7 @@ def ensure_environment(
     jmeter_action = _provision_jmeter(paths, report, fetcher, allow_download)
 
     report2 = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
-    plugins_action = _provision_plugins(paths, report2, effective_runner, fetcher)
+    plugins_action = _provision_plugins(paths, report2, install_runner, fetcher)
 
     final_report = detect.detect_environment(paths, runner=effective_runner, env=effective_env)
 

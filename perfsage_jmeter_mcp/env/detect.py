@@ -15,12 +15,20 @@ from perfsage_jmeter_mcp import config
 CommandRunner: TypeAlias = Callable[[list[str]], tuple[int, str, str]]
 
 
-def _default_runner(argv: list[str]) -> tuple[int, str, str]:
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-        return result.returncode, result.stdout, result.stderr
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        return 127, "", str(exc)
+def make_runner(timeout: int = 30) -> CommandRunner:
+    """Return a :data:`CommandRunner` with *timeout* seconds baked in."""
+
+    def _runner(argv: list[str]) -> tuple[int, str, str]:
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            return result.returncode, result.stdout, result.stderr
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            return 127, "", str(exc)
+
+    return _runner
+
+
+_default_runner: CommandRunner = make_runner(30)
 
 
 @dataclasses.dataclass(frozen=True)

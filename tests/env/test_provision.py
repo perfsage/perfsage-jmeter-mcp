@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from perfsage_jmeter_mcp import config
-from perfsage_jmeter_mcp.env import provision
+from perfsage_jmeter_mcp.env import detect, provision
 
 JAVA_21 = 'openjdk version "21.0.4" 2024-07-16 LTS'
 JAVA_15 = 'openjdk version "15.0.2" 2021-01-19'
@@ -125,3 +127,79 @@ def _write_fake_jdk_archive(destination: Path) -> None:
         (root / "bin" / "java").write_text("#!/bin/sh\n")
         with tarfile.open(destination, "w:gz") as tar:
             tar.add(root, arcname="jdk-21.0.4+7")
+
+
+def test_plugin_install_runner_uses_600s_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ensure_environment must construct a 600 s runner for plugin install when runner=None."""
+    paths = config.PerfSagePaths.for_root(tmp_path)
+    paths.ensure()
+    # No managed install; detection falls through to "not found" for everything.
+
+    captured_timeouts: list[int] = []
+    original_make_runner = detect.make_runner
+
+    def spy_make_runner(timeout: int = 30) -> detect.CommandRunner:
+        captured_timeouts.append(timeout)
+        # Return the real runner — but since no managed binaries exist and env={},
+        # subprocess calls simply return 127 for missing executables.
+        return original_make_runner(timeout)
+
+    monkeypatch.setattr(detect, "make_runner", spy_make_runner)
+    monkeypatch.setattr(provision, "make_runner", spy_make_runner)
+
+    provision.ensure_environment(
+        paths, runner=None, fetcher=lambda u, d: None, env={}, allow_download=False
+    )
+
+    assert 600 in captured_timeouts, (
+        f"Expected a 600 s install runner to be constructed, got timeouts: {captured_timeouts}"
+    )
+
+
+def test_windows_temurin_archive_uses_zip_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Temurin archive cached for Windows must be named .zip, not .tar.gz."""
+    paths = config.PerfSagePaths.for_root(tmp_path)
+    paths.ensure()
+
+    # Managed JMeter + all plugins present — only Java needs provisioning.
+    jmeter_home = paths.jmeter / config.JMETER_DIR_NAME
+    ext = jmeter_home / "lib" / "ext"
+    ext.mkdir(parents=True)
+    for plugin in ("casutg", "tst", "json", "dummy"):
+        (ext / f"jmeter-plugins-{plugin}-1.0.jar").write_bytes(b"")
+    (ext / "perfsage-slo-reporter-0.1.0.jar").write_bytes(b"")
+    (jmeter_home / "bin").mkdir()
+    (jmeter_home / "bin" / "jmeter").write_text("#!/bin/sh\n")
+
+    monkeypatch.setattr(
+        detect.HostPlatform,
+        "current",
+        lambda: detect.HostPlatform("windows", "x64"),
+    )
+
+    fetched: list[Path] = []
+
+    def fetcher(url: str, destination: Path) -> None:
+        fetched.append(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"stub")
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        # No Java on the system; valid JMeter on managed path; no Docker.
+        if "jmeter" in str(argv[0]):
+            return 0, "5.6.3\n", ""
+        if argv[0] == "docker":
+            return 127, "", ""
+        return 127, "", "not found"
+
+    provision.ensure_environment(paths, runner=runner, fetcher=fetcher, env={})
+
+    temurin_archives = [p for p in fetched if "temurin" in p.name.lower()]
+    assert temurin_archives, "Expected a Temurin archive to be fetched"
+    assert temurin_archives[0].suffix == ".zip", (
+        f"Expected .zip for Windows Temurin archive, got {temurin_archives[0].suffix}"
+    )
