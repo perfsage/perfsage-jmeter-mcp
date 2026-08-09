@@ -166,6 +166,7 @@ async def test_every_planned_tool_is_registered(server) -> None:
         "import_traffic",
         "correlate_flow",
         "generate_jmx",
+        "edit_jmx",
         "run_test",
         "discover_workload",
         "analyze_results",
@@ -182,9 +183,62 @@ async def test_generate_jmx_workload_schema_exposes_strategy_enum(server) -> Non
     blob = json.dumps(schema)
 
     assert "strategy" in blob
-    assert "fixed" in blob and "ramp" in blob and "stress" in blob
+    assert "fixed" in blob and "ramp" in blob and "stress" in blob and "burst" in blob
     assert "WorkloadInput" in blob
     assert '"additionalProperties": false' in blob
+
+
+@pytest.mark.anyio
+async def test_edit_jmx_applies_ops_and_writes_new_plan(
+    server, tmp_path: Path
+) -> None:
+    sample = Path(__file__).parents[1] / "editor" / "fixtures" / "sample_plan.jmx"
+    out = tmp_path / "edited.jmx"
+    result = await _call(
+        server,
+        "edit_jmx",
+        {
+            "plan_path": str(sample),
+            "operations": [
+                {
+                    "op": "set_workload",
+                    "workload": {
+                        "strategy": "burst",
+                        "threads": 10,
+                        "duration_seconds": 1200,
+                        "burst_threads": 50,
+                        "burst_duration_seconds": 300,
+                        "burst_start_seconds": 600,
+                    },
+                }
+            ],
+            "output_path": str(out),
+        },
+    )
+
+    assert result["ok"] is True
+    assert Path(result["path"]) == out
+    assert out.is_file()
+    assert "UltimateThreadGroup" in out.read_text(encoding="utf-8")
+    assert "next_action" in result
+    assert result.get("ops_applied")
+
+
+@pytest.mark.anyio
+async def test_edit_jmx_unknown_op_returns_ok_false(server, tmp_path: Path) -> None:
+    sample = Path(__file__).parents[1] / "editor" / "fixtures" / "sample_plan.jmx"
+    result = await _call(
+        server,
+        "edit_jmx",
+        {
+            "plan_path": str(sample),
+            "operations": [{"op": "not_a_real_op"}],
+            "output_path": str(tmp_path / "x.jmx"),
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "ScriptGenerationError"
 
 
 @pytest.mark.anyio

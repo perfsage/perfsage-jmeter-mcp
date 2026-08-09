@@ -142,6 +142,8 @@ def test_plan(name: str) -> ET.Element:
 def thread_group(profile: WorkloadProfile) -> ET.Element:
     if profile.strategy == "stress":
         return _stepping_thread_group(profile)
+    if profile.strategy == "burst":
+        return _ultimate_thread_group(profile)
 
     el = _elem(
         "ThreadGroup",
@@ -194,6 +196,62 @@ def _stepping_thread_group(profile: WorkloadProfile) -> ET.Element:
         f"${{__P(perfsage.duration,{profile.duration_seconds})}}",
     )
     _string_prop(el, "rampUp", "0")
+    el.append(_loop_controller(-1))
+    return el
+
+
+def _ultimate_schedule_row(
+    parent: ET.Element,
+    *,
+    start_threads: int,
+    initial_delay: int,
+    startup_time: int,
+    hold_load: int,
+    shutdown_time: int,
+) -> None:
+    row = ET.SubElement(parent, "collectionProp", {"name": str(_java_string_hash(str(start_threads)))})
+    for value in (
+        start_threads,
+        initial_delay,
+        startup_time,
+        hold_load,
+        shutdown_time,
+    ):
+        prop = ET.SubElement(row, "stringProp", {"name": str(_java_string_hash(str(value)))})
+        prop.text = str(value)
+
+
+def _ultimate_thread_group(profile: WorkloadProfile) -> ET.Element:
+    burst_threads = int(profile.burst_threads or 0)
+    burst_duration = int(profile.burst_duration_seconds or 0)
+    burst_start = int(profile.burst_start_seconds or 0)
+    extra = burst_threads - profile.threads
+    el = _elem(
+        "kg.apc.jmeter.threads.UltimateThreadGroup",
+        guiclass="kg.apc.jmeter.threads.UltimateThreadGroupGui",
+        testclass="kg.apc.jmeter.threads.UltimateThreadGroup",
+        testname="jp@gc - Ultimate Thread Group",
+    )
+    _string_prop(el, "ThreadGroup.on_sample_error", "continue")
+    schedule = ET.SubElement(el, "collectionProp", {"name": "ultimatethreadgroupdata"})
+    _ultimate_schedule_row(
+        schedule,
+        start_threads=profile.threads,
+        initial_delay=0,
+        startup_time=0,
+        hold_load=profile.duration_seconds,
+        shutdown_time=0,
+    )
+    if extra > 0:
+        _ultimate_schedule_row(
+            schedule,
+            start_threads=extra,
+            initial_delay=burst_start,
+            startup_time=0,
+            hold_load=burst_duration,
+            shutdown_time=0,
+        )
+    _string_prop(el, "threads_schedule", "")
     el.append(_loop_controller(-1))
     return el
 
@@ -376,6 +434,72 @@ def response_assertion(codes: Sequence[int | str]) -> ET.Element:
     _string_prop(el, "Assertion.test_field", "Assertion.response_code")
     _bool_prop(el, "Assertion.assume_success", False)
     _int_prop(el, "Assertion.test_type", 8)
+    return el
+
+
+def loop_controller(loops: int, *, name: str = "Loop Controller") -> ET.Element:
+    el = _elem(
+        "LoopController",
+        guiclass="LoopControlPanel",
+        testclass="LoopController",
+        testname=name,
+    )
+    _bool_prop(el, "LoopController.continue_forever", False)
+    if loops < 0:
+        _int_prop(el, "LoopController.loops", loops)
+    else:
+        _string_prop(el, "LoopController.loops", str(loops))
+    return el
+
+
+def while_controller(condition: str, *, name: str = "While Controller") -> ET.Element:
+    el = _elem(
+        "WhileController",
+        guiclass="WhileControllerGui",
+        testclass="WhileController",
+        testname=name,
+    )
+    _string_prop(el, "WhileController.condition", condition)
+    return el
+
+
+def jsr223_preprocessor(
+    script: str,
+    *,
+    language: str = "groovy",
+    name: str = "JSR223 PreProcessor",
+) -> ET.Element:
+    el = _elem(
+        "JSR223PreProcessor",
+        guiclass="TestBeanGUI",
+        testclass="JSR223PreProcessor",
+        testname=name,
+    )
+    _string_prop(el, "scriptLanguage", language)
+    _string_prop(el, "parameters", "")
+    _string_prop(el, "filename", "")
+    _string_prop(el, "cacheKey", "true")
+    _string_prop(el, "script", script)
+    return el
+
+
+def jsr223_postprocessor(
+    script: str,
+    *,
+    language: str = "groovy",
+    name: str = "JSR223 PostProcessor",
+) -> ET.Element:
+    el = _elem(
+        "JSR223PostProcessor",
+        guiclass="TestBeanGUI",
+        testclass="JSR223PostProcessor",
+        testname=name,
+    )
+    _string_prop(el, "scriptLanguage", language)
+    _string_prop(el, "parameters", "")
+    _string_prop(el, "filename", "")
+    _string_prop(el, "cacheKey", "true")
+    _string_prop(el, "script", script)
     return el
 
 

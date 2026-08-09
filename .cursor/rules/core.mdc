@@ -34,19 +34,21 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Postman: resolve collection vars; MCP `base_url` overrides `base_url`; unresolved `{{var}}`→`${var}`
 - `Flow.from_dict` wraps KeyError → `RecordingError`; explicit kind + 0 requests → `RecordingError`
 
-## correlator / generator
+## correlator / generator / editor
 - First-match kinds uuid→jwt→hex→base64→opaque→numeric_id→static; `CONFIDENCE_FLOOR=0.6`
-- `WorkloadProfile` fixed/ramp/stress; body=`postBodyRaw`; query on path under postBodyRaw else Arguments
+- `WorkloadProfile` fixed/ramp/stress/burst; `parse_workload()` owns aliases + unknown-key reject
+- Burst → Ultimate Thread Group (jpgc-casutg); stress → SteppingThreadGroup
 - Empty flow → `ScriptGenerationError`; default assert 2xx (recorded 2xx kept; never assert recorded 5xx)
-- Thread/duration emit `${__P(perfsage.threads,N)}` / `${__P(perfsage.duration,N)}`
+- `editor/`: surgical ElementTree edit; single TG only; new file default (`overwrite=true` to replace)
+- Ops: set_workload, change_method, set_path/header/body, rename_sampler, wrap_loop/while, add_jsr223
+- Targets: TransactionController preferred; nested HTTPSamplerProxy not separate selectors
 
 ## MCP server
 - Pin `mcp[cli]>=1.2,<2`; `_guard` → `ok` + always `next_action` (additive); never ToolError for PerfSageError
-- Schema via `Annotated[dict, Field(json_schema_extra=…)]` (`WorkloadInput`/`GuardrailInput`); runtime validate in helpers
-- Workload aliases: `profile→strategy`, `ramp_seconds→ramp_up_seconds`, `duration→duration_seconds`; reject unknowns
+- Schema via `Annotated[dict, Field(json_schema_extra=…)]` (`WorkloadInput`/`GuardrailInput`/`EditOperations`)
 - Guardrail aliases: `i_understand_the_risk`, `max_error_rate`, `max_p95_ms`; reject unknowns
 - `import_traffic` compact by default; persists full flow under `cache/flows/{flow_id}.json` (`flow_path`)
-- `correlate_flow`/`generate_jmx` accept flow object **or** `flow_path` string; `run_test` preflight missing plan → `ExecutionError`
+- `correlate_flow`/`generate_jmx` accept flow object **or** `flow_path`; `edit_jmx` → then `run_test`
 - Optional `run_id` (`[A-Za-z0-9._-]{1,64}`); collision → error unless `overwrite=true`
 - `force_docker=true` → `execution_mode=docker` when docker_available (else ready=false)
 

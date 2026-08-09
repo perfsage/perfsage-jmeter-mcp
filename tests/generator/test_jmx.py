@@ -160,6 +160,27 @@ def test_stress_strategy_emits_a_stepping_thread_group() -> None:
     assert "SteppingThreadGroup" in xml
 
 
+def test_burst_strategy_emits_an_ultimate_thread_group() -> None:
+    flow = har.load_har(FIXTURE)
+    report = engine.correlate(flow)
+    xml = build_jmx(
+        flow,
+        report,
+        WorkloadProfile.burst(
+            threads=20,
+            duration_seconds=1200,
+            burst_threads=100,
+            burst_duration_seconds=300,
+            burst_start_seconds=600,
+        ),
+    )
+
+    assert "UltimateThreadGroup" in xml
+    assert "ultimatethreadgroupdata" in xml
+    assert ">20<" in xml or ">20</" in xml
+    assert "100" in xml or "80" in xml  # peak or additional spike threads
+
+
 def test_think_time_emits_a_constant_timer() -> None:
     flow = har.load_har(FIXTURE)
     report = engine.correlate(flow)
