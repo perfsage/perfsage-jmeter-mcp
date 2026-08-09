@@ -46,8 +46,9 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 
 ## MCP server
 - Pin `mcp[cli]>=1.2,<2` (FastMCP); CLI `perfsage-jmeter-mcp` → `__main__:main`
-- Tools wrap `PerfSageError` → `{"ok": False, "error": {...}}`; success merges `ok: True`
-- `run_test`/`discover_workload` call `ensure_environment` first; record via `RunStore`
+- `_guard`: catch `PerfSageError` then `Exception` → `{"ok": False, "error": {type,attempted,failure,values}}` (never ToolError)
+- `run_test`/`discover_workload` call `ensure_environment` first; include `provisioning`; record via `RunStore`
+- Discovery records last-step `results_path`; `compile_report` falls back to `{run_id}-step-{n}/results.jtl`
 - Guardrail MCP alias: `i_understand_the_risk` → `acknowledged_risk`
 - Ignore upstream `IncompleteFieldDefinitionWarning` under pytest `filterwarnings`
 

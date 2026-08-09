@@ -49,6 +49,21 @@ def _guard(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
                 "values": exc.values,
             },
         }
+    except Exception as exc:
+        wrapped = errors.AnalysisError(
+            attempted="invoke tool",
+            failure=str(exc) or type(exc).__name__,
+            values={"exception_type": type(exc).__name__},
+        )
+        return {
+            "ok": False,
+            "error": {
+                "type": type(exc).__name__,
+                "attempted": wrapped.attempted,
+                "failure": wrapped.failure,
+                "values": wrapped.values,
+            },
+        }
 
 
 def _extractor_from_dict(payload: dict[str, Any]) -> Extractor:
@@ -370,10 +385,12 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             guardrail_model = _guardrails_from_dict(guardrails)
             plan = Path(plan_path)
             discovery_run_id = store.new_run_id("discover")
+            last_results_path: Path | None = None
 
             def step_runner(step_index: int, threads: int) -> executor.RunResult:
+                nonlocal last_results_path
                 step_id = f"{discovery_run_id}-step-{step_index}"
-                return executor.run_test(
+                result = executor.run_test(
                     executor.RunRequest(
                         plan=plan,
                         run_id=step_id,
@@ -389,9 +406,11 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                     provision=provisioned,
                     paths=resolved,
                 )
+                last_results_path = result.results_path
+                return result
 
             outcome = adaptive.discover_workload(config_model, step_runner)
-            recorded = {
+            recorded: dict[str, Any] = {
                 **outcome.to_dict(),
                 "run_id": discovery_run_id,
                 "created_at": time.time(),
@@ -400,12 +419,17 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 "provisioning": provisioned.to_dict(),
                 "plan_path": str(plan),
             }
+            if last_results_path is not None:
+                recorded["results_path"] = str(last_results_path)
             store.record(discovery_run_id, recorded)
-            return {
+            response: dict[str, Any] = {
                 **outcome.to_dict(),
                 "run_id": discovery_run_id,
                 "provisioning": provisioned.to_dict(),
             }
+            if last_results_path is not None:
+                response["results_path"] = str(last_results_path)
+            return response
 
         return _guard(_run)
 
@@ -482,6 +506,13 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         def _run() -> dict[str, Any]:
             recorded = store.get(run_id)
             results_path_raw = recorded.get("results_path")
+            if not results_path_raw:
+                steps = recorded.get("steps") or []
+                if steps:
+                    last_step = int(steps[-1]["step"])
+                    candidate = resolved.runs / f"{run_id}-step-{last_step}" / "results.jtl"
+                    if candidate.is_file():
+                        results_path_raw = str(candidate)
             if not results_path_raw:
                 raise errors.AnalysisError(
                     attempted="compile report",
