@@ -73,8 +73,10 @@ def analyze(
                 category="connectivity",
                 label=summary.overall.label,
                 message=(
-                    f"Dominant DNS/UnknownHost failures ({unknown}/{summary.overall.count} samples); "
-                    "check hostname, VPN/DNS, and that the target is reachable before trusting latency"
+                    f"Dominant DNS/UnknownHost failures "
+                    f"({unknown}/{summary.overall.count} samples); "
+                    "check hostname, VPN/DNS, and that the target is reachable "
+                    "before trusting latency"
                 ),
                 evidence=_evidence(summary.overall, unknown_host_samples=float(unknown)),
             )

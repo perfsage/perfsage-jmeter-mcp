@@ -209,7 +209,8 @@ def _ultimate_schedule_row(
     hold_load: int,
     shutdown_time: int,
 ) -> None:
-    row = ET.SubElement(parent, "collectionProp", {"name": str(_java_string_hash(str(start_threads)))})
+    row_name = str(_java_string_hash(str(start_threads)))
+    row = ET.SubElement(parent, "collectionProp", {"name": row_name})
     for value in (
         start_threads,
         initial_delay,
@@ -217,7 +218,8 @@ def _ultimate_schedule_row(
         hold_load,
         shutdown_time,
     ):
-        prop = ET.SubElement(row, "stringProp", {"name": str(_java_string_hash(str(value)))})
+        prop_name = str(_java_string_hash(str(value)))
+        prop = ET.SubElement(row, "stringProp", {"name": prop_name})
         prop.text = str(value)
 
 

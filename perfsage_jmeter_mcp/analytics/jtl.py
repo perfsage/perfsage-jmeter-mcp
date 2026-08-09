@@ -269,11 +269,11 @@ def _is_truncated_sample_row(row: dict[str, str | None]) -> bool:
     if label.lower() in _TRUNCATED_LABELS:
         return True
     # Incomplete sampler names like "GE" / "POS" without a path separator.
-    if " " not in label and label.upper() in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
-        # Bare method with no path is unusual for generated plans; treat as truncated
-        # when responseCode is also empty (common abort signature).
-        if not (row.get("responseCode") or "").strip():
-            return True
+    methods = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
+    bare_method = " " not in label and label.upper() in methods
+    empty_code = not (row.get("responseCode") or "").strip()
+    if bare_method and empty_code:
+        return True
     return False
 
 

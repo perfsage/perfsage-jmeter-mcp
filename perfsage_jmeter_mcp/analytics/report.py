@@ -103,7 +103,10 @@ def _metrics_row(metrics: Metrics) -> str:
 
 def _recommended_next_step(report: PerformanceReport) -> str:
     if report.slo is not None and not report.slo.passed:
-        return "Tighten or investigate failing SLO labels, then re-run evaluate_slo / compile_report."
+        return (
+            "Tighten or investigate failing SLO labels, "
+            "then re-run evaluate_slo / compile_report."
+        )
     for finding in report.findings:
         if finding.severity in {"critical", "high"}:
             return (
