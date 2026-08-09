@@ -451,7 +451,11 @@ async def test_malformed_correlation_report_returns_ok_false_not_tool_error(serv
 async def test_run_test_missing_plan_returns_ok_false(
     server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(provision, "ensure_environment", lambda paths, **kwargs: _fake_provision(tmp_path))
+    monkeypatch.setattr(
+        provision,
+        "ensure_environment",
+        lambda paths, **kwargs: _fake_provision(tmp_path),
+    )
 
     payload = await _call(
         server,
