@@ -89,11 +89,13 @@ def parse_openapi(
             values={"hint": "add a servers entry or pass base_url="},
         )
 
-    # Use only scheme+host so CapturedRequest.name == f"{method} {api_path}".
-    # The server base-path (e.g. /v1) is intentionally excluded: JMeter script
-    # generation (Tasks 7-8) will reconstruct the full URL from host + path.
+    # Preserve the server base-path so the full endpoint is correct.
+    # urljoin cannot be used: urljoin("https://host/v1", "/pets") → "https://host/pets".
+    # Instead we strip the trailing slash from the server path and prepend it to the
+    # operation path, which always starts with "/".
     parsed = urlsplit(base_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
+    server_base = parsed.path.rstrip("/")  # "" when server URL has no path segment
 
     paths: dict[str, Any] = document.get("paths", {})
     requests: list[CapturedRequest] = []
@@ -101,7 +103,7 @@ def parse_openapi(
 
     for path_str, path_item in paths.items():
         jmeter_path = _path_to_jmeter(path_str)
-        url_base = f"{origin}{jmeter_path}"
+        url_base = f"{origin}{server_base}{jmeter_path}"
 
         operations = sorted(
             (

@@ -15,10 +15,10 @@ def test_every_operation_becomes_a_request_in_deterministic_order() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
     assert [request.name for request in flow.requests] == [
-        "GET /pets",
-        "POST /pets",
-        "GET /pets/${petId}",
-        "DELETE /pets/${petId}",
+        "GET /v1/pets",
+        "POST /v1/pets",
+        "GET /v1/pets/${petId}",
+        "DELETE /v1/pets/${petId}",
     ]
     assert flow.source == "openapi"
 
@@ -26,7 +26,7 @@ def test_every_operation_becomes_a_request_in_deterministic_order() -> None:
 def test_server_url_is_used_as_the_request_base() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
-    assert flow.requests[0].url.startswith("https://api.perfsage.test/pets")
+    assert flow.requests[0].url.startswith("https://api.perfsage.test/v1/pets")
 
 
 def test_base_url_argument_overrides_the_document_server() -> None:
@@ -35,10 +35,16 @@ def test_base_url_argument_overrides_the_document_server() -> None:
     assert flow.requests[0].host == "staging.perfsage.test"
 
 
+def test_base_url_with_path_is_preserved() -> None:
+    flow = openapi.load_openapi(FIXTURE, base_url="https://staging.perfsage.test/v2")
+
+    assert flow.requests[0].url.startswith("https://staging.perfsage.test/v2/pets")
+
+
 def test_path_parameters_become_jmeter_variables() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
-    assert "/pets/${petId}" in flow.requests[2].url
+    assert "/v1/pets/${petId}" in flow.requests[2].url
 
 
 def test_query_parameter_defaults_are_applied() -> None:
@@ -63,3 +69,39 @@ def test_document_without_a_server_or_base_url_raises(tmp_path: Path) -> None:
         openapi.load_openapi(document)
 
     assert "base url" in str(excinfo.value).lower()
+
+
+def test_server_base_path_is_preserved_in_the_request_url() -> None:
+    flow = openapi.load_openapi(FIXTURE)
+
+    assert flow.requests[0].path == "/v1/pets"
+
+
+def test_server_url_without_base_path_yields_bare_operation_path(tmp_path: Path) -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {"/items": {"get": {}}},
+    }
+    document = tmp_path / "nopath.json"
+    document.write_text(json.dumps(doc))
+
+    flow = openapi.load_openapi(document)
+
+    assert flow.requests[0].path == "/items"
+    assert not flow.requests[0].url.startswith("https://api.example.com//")
+
+
+def test_server_url_trailing_slash_is_normalised(tmp_path: Path) -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com/v1/"}],
+        "paths": {"/items": {"get": {}}},
+    }
+    document = tmp_path / "trailing.json"
+    document.write_text(json.dumps(doc))
+
+    flow = openapi.load_openapi(document)
+
+    assert flow.requests[0].path == "/v1/items"
+    assert "/v1//items" not in flow.requests[0].url

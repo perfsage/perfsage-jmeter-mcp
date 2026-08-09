@@ -67,6 +67,10 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `parse_har` raises `RecordingError(attempted="parse HAR document", failure="missing 'log' key", values={"top_level_keys": ...})` on missing `log`
 - `load_har` raises `RecordingError` for missing file or invalid JSON; `name` defaults to `path.stem`
 - HAR fixture at `tests/recorder/fixtures/login_flow.har` — 5 entries, exact tokens used by Tasks 5/7/8
+- `openapi.py`: `parse_openapi`/`load_openapi`; preserves server base-path — `servers[].url` of `https://host/v1` + OAS path `/pets` → URL `https://host/v1/pets`, name `GET /v1/pets`; trailing slash stripped via `parsed.path.rstrip("/")`; `urljoin` NOT used (it drops the server path)
+- `openapi.py`: method rank `GET=0,POST=1,PUT=2,PATCH=3,DELETE=4,HEAD=5,OPTIONS=6`; non-HTTP keys (`parameters`, `summary`, `$ref`) skipped; path params `{x}` → `${x}`; `started_at` = float(index)
+- `postman.py`: `parse_postman`/`load_postman`; Postman `{{var}}` → JMeter `${var}`; depth-first folder walk; URL may be string or object with `raw`; `"disabled": true` headers skipped; `name` defaults to `info.name`
+- `parse_openapi` raises `RecordingError(attempted="parse OpenAPI document", failure="no base url available")` when neither `servers` nor `base_url` supplied
 
 ## TDD
 - Write failing test first, observe RED, then implement minimum code for GREEN
