@@ -75,12 +75,7 @@ jobs:
           name: python-package-distributions
           path: dist/
 
-      - name: Publish to PyPI (trusted publishing / OIDC)
-        if: ${{ secrets.PYPI_API_TOKEN == '' }}
+      # OIDC trusted publishing (preferred). To use a token instead, temporarily
+      # add `with: password: ${{ secrets.PYPI_API_TOKEN }}` under this step.
+      - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
-
-      - name: Publish to PyPI (API token fallback)
-        if: ${{ secrets.PYPI_API_TOKEN != '' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
