@@ -131,6 +131,43 @@ def test_report_serialises_to_a_json_safe_dict(tmp_path: Path) -> None:
     assert payload["java"]["present"] is False
 
 
+# ── _detect_java fallthrough ─────────────────────────────────────────────────
+
+
+def test_java_home_broken_binary_falls_through_to_path(tmp_path: Path) -> None:
+    """JAVA_HOME with a failing binary must fall through and resolve via PATH."""
+    broken_home = tmp_path / "broken_java"
+    (broken_home / "bin").mkdir(parents=True)
+    (broken_home / "bin" / "java").write_text("#!/bin/sh\n")
+
+    good_bin_dir = tmp_path / "good_java" / "bin"
+    good_bin_dir.mkdir(parents=True)
+    good_exe = good_bin_dir / "java"
+    good_exe.write_text("#!/bin/sh\n")
+    good_exe.chmod(0o755)
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        exe = argv[0]
+        if exe == str(broken_home / "bin" / "java"):
+            return 1, "", "broken: cannot start"
+        if exe == str(good_exe):
+            return 0, "", JAVA_21_OUTPUT
+        if argv[0] == "docker":
+            return 127, "", ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    report = detect.detect_environment(
+        config.PerfSagePaths.for_root(tmp_path),
+        runner=runner,
+        env={"JAVA_HOME": str(broken_home), "PATH": str(good_bin_dir)},
+    )
+
+    assert report.java.major == 21
+    assert report.java.supported is True
+    assert report.java.home == tmp_path / "good_java"
+    assert report.java.present is True
+
+
 # ── Finding 1: _detect_jmeter fallthrough ────────────────────────────────────
 
 
