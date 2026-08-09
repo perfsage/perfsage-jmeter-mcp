@@ -45,6 +45,25 @@ def _build_query(parameters: list[dict[str, Any]]) -> dict[str, str]:
     return result
 
 
+def _merge_parameters(
+    path_params: list[dict[str, Any]],
+    op_params: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge operation-level params into path-level params per OpenAPI 3.x spec.
+
+    Operation-level entries override path-level entries matched on ``(name, in)``.
+    Unmatched path-level entries are preserved in document order; genuinely new
+    operation-level entries are appended after them.
+    """
+    if not op_params:
+        return path_params
+    op_by_key = {(p["name"], p["in"]): p for p in op_params}
+    path_keys = {(p["name"], p["in"]) for p in path_params}
+    result = [op_by_key.get((p["name"], p["in"]), p) for p in path_params]
+    result.extend(p for p in op_params if (p["name"], p["in"]) not in path_keys)
+    return result
+
+
 def _build_body(operation: dict[str, Any]) -> tuple[str | None, str | None]:
     """Return (body_str, mime_type) from an operation's requestBody, if any."""
     request_body = operation.get("requestBody", {})
@@ -117,7 +136,7 @@ def parse_openapi(
         parameters: list[dict[str, Any]] = path_item.get("parameters", [])
 
         for method, operation in operations:
-            op_params: list[dict[str, Any]] = operation.get("parameters", parameters)
+            op_params = _merge_parameters(parameters, operation.get("parameters", []))
             query = _build_query(op_params)
             body, mime_type = _build_body(operation)
 

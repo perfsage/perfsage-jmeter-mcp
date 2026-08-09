@@ -50,43 +50,38 @@ def _extract_body(body: dict[str, Any] | None) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _collect_requests(
-    items: list[dict[str, Any]],
-    requests: list[CapturedRequest],
-    counter: list[int],
-) -> None:
-    """Depth-first walk of Postman item tree, appending CapturedRequest objects."""
-    for item in items:
-        if "item" in item:
-            _collect_requests(item["item"], requests, counter)
-        elif "request" in item:
-            req = item["request"]
-            method: str = req.get("method", "GET").upper()
-            url = _extract_url(req.get("url", ""))
-            headers = _extract_headers(req.get("header", []))
-            body_data, mime_type = _extract_body(req.get("body"))
-            index = counter[0]
-            requests.append(
-                CapturedRequest(
-                    index=index,
-                    method=method,
-                    url=url,
-                    headers=headers,
-                    query={},
-                    body=body_data,
-                    mime_type=mime_type,
-                    response=_SYNTHETIC_RESPONSE,
-                    started_at=float(index),
-                )
-            )
-            counter[0] += 1
-
-
 def parse_postman(document: dict[str, Any], *, name: str) -> Flow:
     items: list[dict[str, Any]] = document.get("item", [])
     requests: list[CapturedRequest] = []
-    counter = [0]
-    _collect_requests(items, requests, counter)
+    index = 0
+
+    def collect(item_list: list[dict[str, Any]]) -> None:
+        nonlocal index
+        for item in item_list:
+            if "item" in item:
+                collect(item["item"])
+            elif "request" in item:
+                req = item["request"]
+                method: str = req.get("method", "GET").upper()
+                url = _extract_url(req.get("url", ""))
+                headers = _extract_headers(req.get("header", []))
+                body_data, mime_type = _extract_body(req.get("body"))
+                requests.append(
+                    CapturedRequest(
+                        index=index,
+                        method=method,
+                        url=url,
+                        headers=headers,
+                        query={},
+                        body=body_data,
+                        mime_type=mime_type,
+                        response=_SYNTHETIC_RESPONSE,
+                        started_at=float(index),
+                    )
+                )
+                index += 1
+
+    collect(items)
     return Flow(name=name, source="postman", requests=tuple(requests))
 
 

@@ -33,6 +33,7 @@ def test_base_url_argument_overrides_the_document_server() -> None:
     flow = openapi.load_openapi(FIXTURE, base_url="https://staging.perfsage.test")
 
     assert flow.requests[0].host == "staging.perfsage.test"
+    assert flow.requests[0].path == "/pets"
 
 
 def test_base_url_with_path_is_preserved() -> None:
@@ -105,3 +106,133 @@ def test_server_url_trailing_slash_is_normalised(tmp_path: Path) -> None:
 
     assert flow.requests[0].path == "/v1/items"
     assert "/v1//items" not in flow.requests[0].url
+
+
+# ── Finding 4: base_url override test should also assert path ───────────────
+
+
+def test_base_url_argument_overrides_path_not_carried_through() -> None:
+    flow = openapi.load_openapi(FIXTURE, base_url="https://staging.perfsage.test")
+
+    assert flow.requests[0].path == "/pets"
+
+
+# ── Finding 1: path-level parameters are merged, not replaced ───────────────
+
+
+def test_path_level_parameters_are_inherited_by_all_operations() -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {
+            "/items": {
+                "parameters": [
+                    {"name": "tenantId", "in": "query", "example": "abc"},
+                ],
+                "get": {},
+                "post": {
+                    "parameters": [
+                        {"name": "dryRun", "in": "query", "example": "true"},
+                    ]
+                },
+            }
+        },
+    }
+    flow = openapi.parse_openapi(doc, base_url=None, name="test")
+
+    get_req, post_req = flow.requests[0], flow.requests[1]
+
+    # GET has no own params — must inherit path-level tenantId
+    assert get_req.query == {"tenantId": "abc"}
+    # POST adds dryRun but must ALSO carry the inherited path-level tenantId
+    assert post_req.query == {"tenantId": "abc", "dryRun": "true"}
+
+
+def test_path_level_parameter_override_wins_for_matching_name_in() -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {
+            "/items": {
+                "parameters": [
+                    {"name": "limit", "in": "query", "schema": {"default": "10"}},
+                    {"name": "tenantId", "in": "query", "example": "root"},
+                ],
+                "get": {
+                    "parameters": [
+                        # overrides path-level limit; tenantId must still be inherited
+                        {"name": "limit", "in": "query", "schema": {"default": "50"}},
+                    ]
+                },
+                "post": {},
+            }
+        },
+    }
+    flow = openapi.parse_openapi(doc, base_url=None, name="test")
+
+    get_req, post_req = flow.requests[0], flow.requests[1]
+
+    # GET: op-level limit (50) wins; path-level tenantId is still present
+    assert get_req.query == {"limit": "50", "tenantId": "root"}
+    # POST: no own params — inherits both path-level entries unchanged
+    assert post_req.query == {"limit": "10", "tenantId": "root"}
+
+
+# ── Finding 2: schema-properties body fallback has no test ──────────────────
+
+
+def test_body_synthesised_from_schema_properties_with_mixed_defaults() -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {
+            "/items": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "count": {"type": "integer", "default": 1},
+                                        "tag": {"type": "string", "default": "misc"},
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    flow = openapi.parse_openapi(doc, base_url=None, name="test")
+
+    body = json.loads(flow.requests[0].body or "null")
+    assert body == {"name": "${name}", "count": 1, "tag": "misc"}
+    assert flow.requests[0].mime_type == "application/json"
+
+
+def test_body_with_no_example_and_no_properties_emits_none_body() -> None:
+    doc = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {
+            "/items": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"type": "object"}
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    flow = openapi.parse_openapi(doc, base_url=None, name="test")
+
+    # No example, no properties — body is None but mime_type is still set
+    # so that downstream tooling knows content-type without generating a bad stub.
+    assert flow.requests[0].body is None
+    assert flow.requests[0].mime_type == "application/json"

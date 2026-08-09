@@ -15,7 +15,8 @@
             "header": [],
             "body": {
               "mode": "raw",
-              "raw": "{\"user\":\"demo\"}"
+              "raw": "{\"user\":\"demo\"}",
+              "options": {"raw": {"language": "json"}}
             }
           }
         }
