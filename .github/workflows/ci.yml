@@ -56,6 +56,14 @@ jobs:
         run: |
           uvx twine check dist/*
 
+      - name: Install-smoke from wheel (uv venv)
+        run: |
+          uv venv .smoke --python 3.12
+          uv pip install --python .smoke/bin/python dist/*.whl
+          .smoke/bin/perfsage-jmeter-mcp --version
+          .smoke/bin/perfsage-jmeter-mcp --help
+          .smoke/bin/python -c "from perfsage_jmeter_mcp.server.app import create_server; create_server()"
+
       - uses: actions/upload-artifact@v4
         with:
           name: python-package-distributions

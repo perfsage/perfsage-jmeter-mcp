@@ -1,6 +1,6 @@
 [project]
 name = "perfsage-jmeter-mcp"
-version = "0.2.0"
+version = "0.2.1"
 description = "PerfSage JMeter MCP - self-healing JMeter environments, auto-correlated scripts, adaptive workload discovery, and SLO-aware analysis for LLM agents"
 readme = "README.md"
 requires-python = ">=3.10"
