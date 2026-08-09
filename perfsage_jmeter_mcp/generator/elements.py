@@ -245,16 +245,23 @@ def http_sampler(request: CapturedRequest) -> ET.Element:
         testclass="HTTPSamplerProxy",
         testname=request.name,
     )
+    # postBodyRaw concatenates ALL Argument values into the entity body, so
+    # named query args must live on the path — not as Argument siblings.
     if request.body is not None:
         _bool_prop(el, "HTTPSampler.postBodyRaw", True)
-        el.append(_http_arguments(query=request.query, raw_body=request.body))
+        el.append(_http_arguments(raw_body=request.body))
+        path = request.path
+        if request.query:
+            qs = "&".join(f"{name}={value}" for name, value in request.query.items())
+            path = f"{path}?{qs}"
     else:
         el.append(_http_arguments(query=request.query))
+        path = request.path
     _string_prop(el, "HTTPSampler.domain", request.host)
     _string_prop(el, "HTTPSampler.port", str(request.port))
     _string_prop(el, "HTTPSampler.protocol", request.scheme)
     _string_prop(el, "HTTPSampler.contentEncoding", "")
-    _string_prop(el, "HTTPSampler.path", request.path)
+    _string_prop(el, "HTTPSampler.path", path)
     _string_prop(el, "HTTPSampler.method", request.method)
     _bool_prop(el, "HTTPSampler.follow_redirects", True)
     _bool_prop(el, "HTTPSampler.auto_redirects", False)

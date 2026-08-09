@@ -96,7 +96,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `build_jmx` emits `jmeterTestPlan` with `jmeter="5.6.3"`; stock `ThreadGroup`+scheduler for fixed/ramp; `kg.apc.jmeter.threads.SteppingThreadGroup` for stress
 - Extractors attach under source sampler (`JSONPostProcessor`/`RegexExtractor`/`BoundaryExtractor`); CookieManager when `report.cookie_managed` non-empty; ResponseAssertion equals (test_type=8) by default
 - Unknown extractor kind → `ScriptGenerationError(attempted=..., failure=..., values={"kind": ...})` (never bare `ValueError`)
-- `http_sampler` with body: `postBodyRaw` + unnamed body arg, and still emit named query args in the same `HTTPsampler.Arguments` collection
+- `http_sampler` with body: `postBodyRaw` + only unnamed body arg; query goes on `HTTPSampler.path` (`/path?k=v`) — never named Argument siblings (JMeter concatenates all Argument values into the entity body under postBodyRaw). Without body: named query Arguments as before (GET/DELETE/OPTIONS)
 - `${__P(perfsage.threads|duration)}` is Task 15, not Task 8
 
 ## TDD
