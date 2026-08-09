@@ -57,6 +57,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `_default_launcher` drains stdout/stderr on threads into bounded buffers (avoid PIPE deadlock; tails for ExecutionError)
 - Poll loop tails JTL (`tail_samples` seek+skip partial last line); breach → terminate/wait/kill; statuses completed|aborted_by_guardrail|failed|timed_out
 - Clear prior `results.jtl` / `html/` for run_id before launch; inject `ProcessLauncher` in tests
+- Adaptive discovery: stepped ladder via `StepRunner`; knee = step before gain < floor AND p95 > latency_multiplier×baseline; recommend 80% knee threads fixed; stop on plateau|guardrail|error_rate>0.5|max_threads|max_steps
 
 ## TDD / Git
 - RED then GREEN; full suite before commit
