@@ -1,0 +1,31 @@
+{
+  "width": 1200,
+  "fps": 30,
+  "duration": 5.2,
+  "colors": 192,
+  "dither": "none",
+  "clip_to_base_alpha": true,
+  "max_size_mb": 2.0,
+  "layers": [
+    {
+      "id": "layer-env",
+      "enter": {"start": 0.15, "end": 0.85, "from": [48, 0]},
+      "exit": {"start": 4.45, "end": 5.15, "to": [18, 0]}
+    },
+    {
+      "id": "layer-script",
+      "enter": {"start": 0.45, "end": 1.15, "from": [48, 0]},
+      "exit": {"start": 4.45, "end": 5.15, "to": [18, 0]}
+    },
+    {
+      "id": "layer-discover",
+      "enter": {"start": 0.75, "end": 1.45, "from": [48, 0]},
+      "exit": {"start": 4.45, "end": 5.15, "to": [18, 0]}
+    },
+    {
+      "id": "layer-verdict",
+      "enter": {"start": 1.05, "end": 1.85, "from": [48, 10]},
+      "exit": {"start": 4.45, "end": 5.15, "to": [18, 6]}
+    }
+  ]
+}

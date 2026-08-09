@@ -18,7 +18,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Errors: `PerfSageError` subclasses; `"{attempted}: {failure} (k=v, ...)"` (omit parens if empty)
 
 ## Pins / Paths / Guardrails
-- JMeter 5.6.3 (`apache-jmeter-5.6.3`); JDK feature 21 (accept 17–21); plugins jpgc-casutg/tst/json/cmn/dummy
+- JMeter 5.6.3 (`apache-jmeter-5.6.3`); JDK feature 21 (accept 17–21); plugins jpgc-casutg/tst/json/dummy + perfsage-slo-reporter (`jpgc-cmn` is transitive, not installable)
 - Root `~/.perfsage/{jdk,jmeter,plugins,runs,cache}`; managed java/jmeter under `current` / `JMETER_DIR_NAME`
 - Defaults: error rate 0.05, P95 5000 ms, gateway streak 20
 

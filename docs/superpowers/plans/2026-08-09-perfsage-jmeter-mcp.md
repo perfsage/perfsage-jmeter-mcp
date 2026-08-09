@@ -1146,7 +1146,7 @@ git commit -m "feat(recorder): normalise HAR traffic into a filtered flow model"
 **Interfaces:**
 - Consumes: `recorder.models.{Flow, CapturedRequest}`, `errors.RecordingError`.
 - Produces:
-  - `recorder.openapi.load_openapi(path: Path, *, base_url: str | None = None, name: str | None = None) -> Flow` and `parse_openapi(document: dict, *, base_url: str | None, name: str) -> Flow`. Synthesises one `CapturedRequest` per operation, ordered by path then by HTTP method rank (`GET, POST, PUT, PATCH, DELETE`). Path parameters become JMeter variables: `/pets/{petId}` becomes `/pets/${petId}`. Required query parameters are filled from `example`/`default`, else `${paramName}`. A request body with an `application/json` example or schema produces a JSON body built from the example when present, else from schema defaults and `${field}` placeholders. `base_url` overrides the document's first `servers[].url`; when neither exists, raise `RecordingError`.
+  - `recorder.openapi.load_openapi(path: Path, *, base_url: str | None = None, name: str | None = None) -> Flow` and `parse_openapi(document: dict, *, base_url: str | None, name: str) -> Flow`. Synthesises one `CapturedRequest` per operation, ordered by path then by HTTP method rank (`GET, POST, PUT, PATCH, DELETE`). The server URL's base path is part of the endpoint and must be preserved: a `servers[].url` of `https://api.perfsage.test/v1` and a path of `/pets` produce the request URL `https://api.perfsage.test/v1/pets`, so the sampler name is `GET /v1/pets`. Dropping the base path would generate a script that requests a non-existent endpoint. Path parameters become JMeter variables: `/pets/{petId}` becomes `/pets/${petId}`. Required query parameters are filled from `example`/`default`, else `${paramName}`. A request body with an `application/json` example or schema produces a JSON body built from the example when present, else from schema defaults and `${field}` placeholders. `base_url` overrides the document's first `servers[].url`; when neither exists, raise `RecordingError`.
   - `recorder.postman.load_postman(path: Path, *, name: str | None = None) -> Flow` and `parse_postman(document: dict, *, name: str) -> Flow`. Walks nested `item` folders depth-first, preserving order. Postman variables `{{token}}` are rewritten to JMeter `${token}`.
 
 - [ ] **Step 1: Create the fixtures**
@@ -1179,10 +1179,10 @@ def test_every_operation_becomes_a_request_in_deterministic_order() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
     assert [request.name for request in flow.requests] == [
-        "GET /pets",
-        "POST /pets",
-        "GET /pets/${petId}",
-        "DELETE /pets/${petId}",
+        "GET /v1/pets",
+        "POST /v1/pets",
+        "GET /v1/pets/${petId}",
+        "DELETE /v1/pets/${petId}",
     ]
     assert flow.source == "openapi"
 
@@ -1202,7 +1202,13 @@ def test_base_url_argument_overrides_the_document_server() -> None:
 def test_path_parameters_become_jmeter_variables() -> None:
     flow = openapi.load_openapi(FIXTURE)
 
-    assert "/pets/${petId}" in flow.requests[2].url
+    assert "/v1/pets/${petId}" in flow.requests[2].url
+
+
+def test_server_base_path_is_preserved_in_the_request_url() -> None:
+    flow = openapi.load_openapi(FIXTURE)
+
+    assert flow.requests[0].path == "/v1/pets"
 
 
 def test_query_parameter_defaults_are_applied() -> None:
