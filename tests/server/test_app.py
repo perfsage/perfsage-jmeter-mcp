@@ -413,12 +413,6 @@ async def test_generate_locust_writes_a_locustfile_without_secrets(
     assert "Bearer ${token}" in source
     assert generated["required_env"] == [
         {
-            "name": "PERFSAGE_SECRET_USER",
-            "description": '"user" in the body of POST /api/auth/login '
-            "(recorded with the same value as PERFSAGE_SECRET_PASS)",
-            "secret": True,
-        },
-        {
             "name": "PERFSAGE_SECRET_PASS",
             "description": '"pass" in the body of POST /api/auth/login',
             "secret": True,
@@ -467,7 +461,7 @@ async def test_generate_locust_names_the_variables_for_other_origins(
     assert generated["origin_env"] == [
         {
             "name": "PERFSAGE_ORIGIN_2",
-            "description": "origin of GET /token (recorded: https://auth.test)",
+            "description": "origin first used by GET /token (recorded: https://auth.test)",
             "secret": False,
         }
     ]

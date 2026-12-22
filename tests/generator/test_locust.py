@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 import pytest
 
@@ -135,7 +135,6 @@ def fake_locust(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setitem(sys.modules, "locust", locust)
     monkeypatch.setitem(sys.modules, "locust.exception", exception)
     monkeypatch.setitem(sys.modules, "gevent", gevent)
-    monkeypatch.setenv("PERFSAGE_SECRET_USER", "demo")
     monkeypatch.setenv("PERFSAGE_SECRET_PASS", "demo")
     yield
 
@@ -676,10 +675,7 @@ def test_write_locustfile_writes_the_source(tmp_path: Path) -> None:
     )
 
     assert path.read_text(encoding="utf-8") == script.source
-    assert [item.name for item in script.required_env] == [
-        "PERFSAGE_SECRET_USER",
-        "PERFSAGE_SECRET_PASS",
-    ]
+    assert [item.name for item in script.required_env] == ["PERFSAGE_SECRET_PASS"]
 
 
 _FIXED = WorkloadProfile.fixed(threads=1, duration_seconds=5)
@@ -781,7 +777,9 @@ def _assert_inert(source: str) -> None:
     assert [type(node).__name__ for node in tree.body] == [
         type(node).__name__ for node in benign_tree.body
     ]
-    assert ast.get_docstring(tree) == ast.get_docstring(benign_tree)
+    docstring, benign_docstring = ast.get_docstring(tree), ast.get_docstring(benign_tree)
+    assert docstring is not None and benign_docstring is not None
+    assert docstring.split("\nOrigins")[0] == benign_docstring.split("\nOrigins")[0]
     for constant in _CONSTANTS:
         _constant(source, constant)
 
@@ -986,10 +984,8 @@ def test_a_value_equal_to_a_secret_is_scrubbed_everywhere() -> None:
     }
     assert steps[1]["query"] == "pw=${PERFSAGE_SECRET_PW}"
     assert steps[2]["headers"]["X-Echo"] == "${PERFSAGE_SECRET_X_ECHO}"
-    assert steps[3]["body"] == {
-        "password": "${PERFSAGE_SECRET_PASSWORD_2}",
-        "confirm": "${PERFSAGE_SECRET_CONFIRM_2}",
-    }
+    # Copies shorter than 8 characters are not matched: too many ordinary values collide.
+    assert steps[3]["body"] == {"password": "${PERFSAGE_SECRET_PASSWORD_2}", "confirm": "x"}
     help_text = {item.name: item.description for item in script.required_env}
     assert help_text["PERFSAGE_SECRET_CONFIRM"] == (
         '"confirm" in the body of POST /signup '
@@ -1336,3 +1332,354 @@ def test_accept_encoding_drops_codecs_locust_cannot_decode() -> None:
     assert steps[0]["headers"] == {"Accept-Encoding": "gzip, deflate"}
     assert steps[1]["headers"] == {}
     assert steps[2]["headers"] == {"Accept-Encoding": "gzip;q=1.0"}
+
+
+
+# --- Re-review 1: non-finite JSON numbers keep the recorded body -------------
+
+
+@pytest.mark.parametrize("number", ["1e999", "NaN", "-Infinity"])
+def test_non_finite_json_numbers_keep_the_recorded_body(
+    number: str, fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = '{"password": "hunter22", "amount": ' + number + "}"
+    flow = Flow(
+        name="inf",
+        source="har",
+        requests=(
+            _request(0, "POST", "https://app.test/pay", body=body, mime_type="application/json"),
+            _request(
+                1,
+                "POST",
+                "https://app.test/plain",
+                body='{"amount": ' + number + "}",
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    _assert_inert(script.source)
+    assert "hunter22" not in script.source
+    client = _run(
+        script.source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": 'n"e\\w'}, responses=2
+    )
+    assert client.calls[0]["data"] == (
+        '{"password": "n\\"e\\\\w", "amount": ' + number + "}"
+    ).encode()
+    assert client.calls[1]["data"] == ('{"amount": ' + number + "}").encode()
+
+
+def test_a_numeric_secret_beside_a_non_finite_number_is_rejected() -> None:
+    flow = Flow(
+        name="inf",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/pay",
+                body='{"pin": 1234, "amount": NaN}',
+                mime_type="application/json",
+            ),
+        ),
+    )
+
+    with pytest.raises(errors.ScriptGenerationError, match="non-finite") as caught:
+        _build(flow)
+    assert caught.value.values["field"] == "pin"
+    assert "1234" not in str(caught.value)
+
+
+def test_a_secret_written_with_escapes_beside_a_non_finite_number_is_rejected() -> None:
+    flow = Flow(
+        name="inf",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/pay",
+                body='{"password": "hunter\\u0032\\u0032", "amount": NaN}',
+                mime_type="application/json",
+            ),
+        ),
+    )
+
+    with pytest.raises(errors.ScriptGenerationError, match="password"):
+        _build(flow)
+
+
+# --- Re-review 2: CDATA, GraphQL arguments and percent-encoded copies --------
+
+
+def test_xml_cdata_secrets_are_scrubbed(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = "<Login><user>bob</user><password><![CDATA[S3cr<et>!pw]]></password></Login>"
+    flow = Flow(
+        name="cdata",
+        source="har",
+        requests=(_request(0, "POST", "https://app.test/ws", body=body, mime_type="text/xml"),),
+    )
+    script = _build(flow)
+
+    assert "S3cr<et>!pw" not in script.source
+    _assert_every_secret_is_required(script)
+    client = _run(script.source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": "a<b"}, responses=1)
+    assert client.calls[0]["data"] == (
+        b"<Login><user>bob</user><password>a&lt;b</password></Login>"
+    )
+
+
+def test_graphql_inline_credential_arguments_are_scrubbed(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    query = 'mutation { login(user: "bob", password: "Gr4ph-secret") { token } }'
+    flow = Flow(
+        name="graphql",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/graphql",
+                body=json.dumps({"query": query, "variables": {}}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "Gr4ph-secret" not in script.source
+    assert 'user: \\"bob\\"' in script.source or 'user: "bob"' in script.source
+    _assert_every_secret_is_required(script)
+    client = _run(
+        script.source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": 'q"x\\y'}, responses=1
+    )
+    sent = json.loads(client.calls[0]["data"])
+    assert sent["query"] == 'mutation { login(user: "bob", password: "q\\"x\\\\y") { token } }'
+
+
+def test_percent_encoded_copies_of_a_secret_are_scrubbed(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "p@ss word!x"
+    flow = Flow(
+        name="encoded",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/login",
+                body=json.dumps({"password": secret}),
+                mime_type="application/json",
+            ),
+            _request(
+                1,
+                "GET",
+                "https://app.test/cb",
+                query={"next": "https%3A%2F%2Fa.test%2F%3Fpw%3Dp%40ss%20word%21x"},
+            ),
+            _request(
+                2,
+                "POST",
+                "https://app.test/raw",
+                body="pw=p%40ss+word%21x;",
+                mime_type="text/plain",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "p%40ss" not in script.source
+    _assert_every_secret_is_required(script)
+    live = "n&w pw/!"
+    client = _run(script.source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": live}, responses=3)
+    assert client.calls[1]["url"] == (
+        "/cb?next=https%3A%2F%2Fa.test%2F%3Fpw%3D" + quote(live, safe="")
+    )
+    assert client.calls[2]["data"] == f"pw={quote_plus(live, safe='')};".encode()
+
+
+# --- Re-review 3: ordinary names and short values are not secrets ------------
+
+
+def test_short_values_and_descriptor_names_are_not_secrets() -> None:
+    flow = Flow(
+        name="ordinary",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "GET",
+                "https://app.test/list",
+                query={"sort_key": "name", "fields": "name", "q": "name"},
+            ),
+            _request(
+                1,
+                "POST",
+                "https://app.test/token",
+                body=json.dumps({"auth_method": "password", "grant_type": "password"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert script.required_env == ()
+    steps = _constant(script.source, "STEPS")
+    assert steps[0]["query"] == "sort_key=name&fields=name&q=name"
+    assert json.loads(steps[1]["body"]) == {"auth_method": "password", "grant_type": "password"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sort_key",
+        "primary_key",
+        "partition_key",
+        "idempotency_key",
+        "public_key",
+        "keyword",
+        "monkey",
+        "token_type",
+        "auth_method",
+        "grant_type",
+        "key_type",
+        "fields",
+        "password_policy",
+        "session_timeout",
+        "author",
+    ],
+)
+def test_names_that_only_describe_a_credential_are_not_secrets(name: str) -> None:
+    flow = Flow(
+        name="names",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/a",
+                body=json.dumps({name: "recorded-v4lue"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "recorded-v4lue" in script.source
+    assert script.required_env == ()
+
+
+@pytest.mark.parametrize(
+    "name", ["key", "pin_code", "subscription_key", "signing_key", "X-Api-Key", "client_key"]
+)
+def test_credential_keys_stay_secrets(name: str) -> None:
+    flow = Flow(
+        name="names",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/a",
+                body=json.dumps({name: "recorded-v4lue"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+
+    assert "recorded-v4lue" not in _build(flow).source
+
+
+def test_a_descriptor_under_a_credential_object_is_not_a_secret() -> None:
+    flow = Flow(
+        name="nested",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/a",
+                body=json.dumps({"credentials": {"type": "password", "value": "s3cr3t-v4lue"}}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "s3cr3t-v4lue" not in script.source
+    assert _constant(script.source, "STEPS")[0]["body"]["credentials"]["type"] == "password"
+
+
+# --- Re-review 4: origin variables must be real origins ----------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://cdn.internal:notaport",
+        "https://cdn.internal:70000",
+        "https://cdn.internal:0",
+        "https://cdn.internal/static",
+        "http://:8080",
+        "https://user@cdn.internal",
+    ],
+)
+def test_origin_variables_with_bad_ports_or_hosts_fail_loudly(
+    value: str, fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERFSAGE_ORIGIN_3", value)
+
+    with pytest.raises(RuntimeError, match="PERFSAGE_ORIGIN_3"):
+        _load(_two_origin_script().source)
+
+
+def test_the_docstring_lists_origins_in_order_of_first_appearance() -> None:
+    script = _two_origin_script()
+    docstring = ast.get_docstring(ast.parse(script.source))
+
+    assert docstring is not None
+    assert "numbered in order of first appearance" in docstring
+    assert docstring.index("PERFSAGE_ORIGIN_2 = https://auth.test") < docstring.index(
+        "PERFSAGE_ORIGIN_3 = https://cdn.test:8443"
+    )
+    assert "first used by GET /token" in script.origin_env[0].description
+
+
+def test_hostile_origins_stay_inside_the_docstring() -> None:
+    flow = Flow(
+        name="hostile-origin",
+        source="har",
+        requests=(
+            _request(0, "GET", "https://app.test/a"),
+            _request(1, "GET", 'https://x"""\\N{X}é__DEFAULTS__.test/b'),
+        ),
+    )
+    source = _build(flow).source
+
+    _assert_inert(source)
+    assert _constant(source, "ORIGINS") == {
+        "PERFSAGE_ORIGIN_2": 'https://x"""\\N{X}é__DEFAULTS__.test'
+    }
+
+
+# --- Re-review 5: a query taken from the URL is never decoded ----------------
+
+
+def test_a_query_parsed_from_the_url_goes_out_unchanged_in_both_tools(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow = Flow(
+        name="fallback",
+        source="postman",
+        requests=(_request(0, "GET", "https://app.test/s?q=a%26b&x=1+2&flag"),),
+    )
+    report = engine.correlate(flow)
+    client = _run(_build(flow, report).source, monkeypatch, {}, responses=1)
+
+    assert client.calls[0]["url"] == "/s?q=a%26b&x=1+2&flag="
+    assert _jmx_queries(build_jmx(flow, report, _FIXED)) == ["q=a%26b&x=1+2&flag="]

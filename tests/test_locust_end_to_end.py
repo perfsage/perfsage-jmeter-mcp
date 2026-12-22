@@ -169,10 +169,7 @@ def test_generated_locustfile_runs_headless_without_failures(
         WorkloadProfile.ramp(threads=4, ramp_up_seconds=2, duration_seconds=6),
         path=locustfile,
     )
-    assert [item.name for item in script.required_env] == [
-        "PERFSAGE_SECRET_USER",
-        "PERFSAGE_SECRET_PASS",
-    ]
+    assert [item.name for item in script.required_env] == ["PERFSAGE_SECRET_PASS"]
     assert '"pass":"demo"' not in script.source
 
     proc = subprocess.run(
@@ -187,7 +184,7 @@ def test_generated_locustfile_runs_headless_without_failures(
             str(tmp_path / "run"),
             "--only-summary",
         ],
-        env={**os.environ, "PERFSAGE_SECRET_USER": "demo", "PERFSAGE_SECRET_PASS": "demo"},
+        env={**os.environ, "PERFSAGE_SECRET_PASS": "demo"},
         capture_output=True,
         text=True,
         timeout=120,
