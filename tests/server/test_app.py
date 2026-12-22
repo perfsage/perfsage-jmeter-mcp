@@ -167,6 +167,7 @@ async def test_every_planned_tool_is_registered(server) -> None:
         "import_traffic",
         "correlate_flow",
         "generate_jmx",
+        "generate_locust",
         "edit_jmx",
         "run_test",
         "discover_workload",
@@ -373,6 +374,89 @@ async def test_the_scripting_pipeline_produces_a_jmx_file(server, tmp_path: Path
     written = Path(generated["path"])
     assert written.is_file()
     assert "${token}" in written.read_text()
+
+
+@pytest.mark.anyio
+async def test_generate_locust_writes_a_locustfile_without_secrets(
+    server, tmp_path: Path
+) -> None:
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow_path"]})
+    out = tmp_path / "locustfile.py"
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": correlated["flow_path"],
+            "correlation_report": correlated["report"],
+            "workload": {"strategy": "ramp", "threads": 5, "ramp_up_seconds": 5,
+                         "duration_seconds": 60},
+            "output_path": str(out),
+        },
+    )
+
+    assert generated["ok"] is True
+    assert Path(generated["path"]) == out
+    source = out.read_text(encoding="utf-8")
+    assert generated["locustfile"] == source
+    assert '"pass":"demo"' not in source
+    assert "Bearer ${token}" in source
+    assert generated["required_env"] == [
+        {
+            "name": "PERFSAGE_SECRET_PASS",
+            "description": '"pass" in the body of POST /api/auth/login',
+            "secret": True,
+        }
+    ]
+    assert generated["command"] == f"locust -f {out} --headless"
+    assert "PERFSAGE_SECRET_PASS" in generated["next_action"]
+
+
+@pytest.mark.anyio
+async def test_generate_locust_defaults_to_a_run_directory(server) -> None:
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow_path"]})
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": correlated["flow"],
+            "correlation_report": correlated["report"],
+            "workload": {"threads": 1, "duration_seconds": 10},
+        },
+    )
+
+    path = Path(generated["path"])
+    assert path.name == "locustfile.py"
+    assert path.parent.name.startswith("locust-")
+    assert path.is_file()
+
+
+@pytest.mark.anyio
+async def test_generate_locust_rejects_throughput_rpm(server, tmp_path: Path) -> None:
+    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": imported["flow_path"],
+            "correlation_report": {"correlations": [], "suggestions": [], "cookie_managed": []},
+            "workload": {"threads": 1, "duration_seconds": 10, "throughput_rpm": 60},
+            "output_path": str(tmp_path / "x.py"),
+        },
+    )
+
+    assert generated["ok"] is False
+    assert generated["error"]["type"] == "ScriptGenerationError"
+    assert "throughput_rpm" in generated["error"]["failure"]
 
 
 @pytest.mark.anyio
