@@ -44,7 +44,12 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Ops: set_workload, change_method, set_path/header/body, rename_sampler, wrap_loop/while, add_jsr223
 - Targets: TransactionController preferred; nested HTTPSamplerProxy not separate selectors
 - Labels = `CapturedRequest.name`; `${x}` shown as `{x}` (JMeter expands `${}` in labels); JMX and Locust share it
-- `generator/locust.py`: static template + `pformat` literals only; LoadTestShape from workload; `throughput_rpm` rejected; secrets → `PERFSAGE_SECRET_*`, unresolved `${x}` → `PERFSAGE_VAR_*`; fails at start if unset
+- `generator/locust.py`: static template, markers substituted in ONE `re.sub` pass, every value a `pformat` literal (never raw text, even in the docstring); hostile-input tests walk the AST
+- Locust parity with JMX: query from `elements.request_query`, sent raw (never `params=`); loops only for fixed/ramp; one label per sampler name
+- Locust secrets: two passes (by name, then copies by value → own `PERFSAGE_SECRET_*` var "recorded with the same value as …"); JSON subtree under sensitive key, XML/SOAP, multipart, URL userinfo → basic auth; unresolved `${x}` → `PERFSAGE_VAR_*`
+- Locust hosts: `--host` = first origin only; others `PERFSAGE_ORIGIN_<n>` (tool returns `origin_env`); JMX samplers keep recorded host (no override)
+- Locust drops `br`/`zstd` from Accept-Encoding (Locust 2.48 has no brotli/zstandard dependency)
+- `WorkloadProfile.validate` rejects unknown strategy (`STRATEGIES`)
 
 ## MCP server
 - Pin `mcp[cli]>=1.2,<2`; `_guard` → `ok` + always `next_action` (additive); never ToolError for PerfSageError
@@ -63,6 +68,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `compile_report` never aborts on an integration error: record `IntegrationFailure`, flag it; standalone tools raise
 - Contract fixtures in `tests/fixtures/` are copies/real output, never hand-written
 - `REVEAL_TOKEN` → bearer on upload; redact before truncating, never in reports
+- SignalPilot install: PyPI `perfsage-signalpilot` (PyPI has only 1.0.0; bare `signalpilot` is unrelated), `brew install perfsage/tap/signalpilot` (1.1.0), GitHub release binaries; krew not listed yet
 - SignalPilot >=1.1: `analyze NS --window A..B --format json`; context via `SIGNALPILOT_KUBE_CONTEXT`; envelope `perfsage.signalpilot.analysis/1.x`; shape mismatch raises; exit 127 → available=False
 - Reveal gets `jtl.write_request_samples` copy (no TC rows) in `report/reveal/`; raw generated JTLs double-count in Reveal
 - Reveal 2.x: `REVEAL_BIN`/PATH else docker `aashu3201/reveal` (125/127 → unavailable); `analyze --json`; p99/error SLOs mapped, p90 default; `REVEAL_URL` uploads; verdict does not change MCP verdict
@@ -74,6 +80,8 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Known pre-existing: ruff I001 in `.agents/skills/.../audit_readme.py`; mypy arg-type in `editor/load.py:49`
 - Version lives in `pyproject.toml`, `__init__.py`, `uv.lock` (`uv lock`), `server.json` (x2), both plugin manifests + Claude marketplace entry
 - Locust e2e: `PERFSAGE_LOCUST_BIN=/path/locust` runs `tests/test_locust_end_to_end.py` (skips without locust); test with 3.10/3.11 via `UV_PROJECT_ENVIRONMENT=/tmp/venv31x`
+- pytest addopts has `-q`; add `-o addopts=` (or another `-q` drops the pass count) to see totals
+- Labels changed `${x}`→`{x}` in 0.4: CHANGELOG flags it as breaking for 0.3 baselines
 
 ## Agent pack / directories
 - `plugins/perfsage`: `.cursor-plugin/plugin.json` + `.claude-plugin/plugin.json` (`mcpServers: ./mcp.json`), root `mcp.json`, `skills/<name>/SKILL.md` (frontmatter name+description only)
