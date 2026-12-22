@@ -13,100 +13,9 @@ from perfsage_jmeter_mcp.analytics import signalpilot
 START_MS = 1_798_000_000_000
 END_MS = 1_798_001_800_000
 
-_TARGET = {"kind": "Pod", "namespace": "shop", "name": "api-1", "container": "api"}
-
-ENVELOPE: dict[str, Any] = {
-    "schema": "perfsage.signalpilot.analysis/1.0",
-    "signalpilot_version": "1.1.0",
-    "analysis": {
-        "id": "a-1",
-        "namespace": "shop",
-        "deployment": "api",
-        "run_id": "run-7",
-        "window": {
-            "start": "2026-12-22T14:00:00Z",
-            "end": "2026-12-22T14:30:00Z",
-            "baseline_start": "2026-12-22T13:30:00Z",
-            "baseline_end": "2026-12-22T14:00:00Z",
-            "step_s": 15,
-        },
-        "findings": [
-            {
-                "id": "f-1",
-                "title": "CPU throttling on api",
-                "severity": "high",
-                "confidence": 0.92,
-                "blast_radius": 0.5,
-                "target": _TARGET,
-                "evidence": [
-                    {
-                        "type": "signal",
-                        "ts": "2026-12-22T14:05:00Z",
-                        "source": "prometheus",
-                        "kind": "cpu_throttled",
-                        "severity": "high",
-                        "target": _TARGET,
-                        "value": 0.83,
-                        "message": "83% of CPU periods throttled",
-                        "labels": {},
-                        "raw": None,
-                    },
-                    {
-                        "type": "log_cluster",
-                        "fingerprint": "abc",
-                        "template": "upstream timeout after <*> ms",
-                        "count_before": 0,
-                        "count_after": 41,
-                        "is_new": True,
-                        "sample_lines": [],
-                        "category": None,
-                    },
-                    {
-                        "type": "git_change",
-                        "repo": "shop/api",
-                        "from_sha": "1111111",
-                        "to_sha": "2222222",
-                        "commits": [],
-                        "suspect_commits": [{"sha": "2222222", "message": "lower cpu limit"}],
-                        "suspect_files": ["deploy/api.yaml"],
-                    },
-                ],
-                "explanation": "The CPU limit is below demand.",
-                "fixes": [
-                    {
-                        "description": "Raise the CPU limit",
-                        "kind": "patch",
-                        "kubectl_snippet": "kubectl set resources deploy/api --limits=cpu=2",
-                        "expected_improvement": "p95 -40%",
-                    },
-                    {
-                        "description": "Watch throttling",
-                        "kind": "info",
-                        "kubectl_snippet": None,
-                        "expected_improvement": None,
-                    },
-                ],
-                "rule_id": "cpu-throttle",
-            }
-        ],
-        "regressions": [
-            {
-                "metric": "latency_p95",
-                "before_mean": 120.0,
-                "after_mean": 300.0,
-                "pct_change": 1.5,
-                "z_score": 4.2,
-                "is_regression": True,
-            }
-        ],
-        "source_coverage": [
-            {"source": "prometheus", "status": "ok", "detail": "range query, step 15s"},
-            {"source": "kube_api", "status": "skipped", "detail": "current-state source"},
-        ],
-        "degraded": True,
-        "collection_errors": ["loki: connection refused"],
-    },
-}
+# Copied from perfsage-spec/examples/signalpilot-analysis/valid.
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "signalpilot-analysis"
+ENVELOPE: dict[str, Any] = json.loads((FIXTURES / "full.json").read_text(encoding="utf-8"))
 PAYLOAD = json.dumps(ENVELOPE)
 
 
@@ -177,41 +86,68 @@ def test_kube_context_travels_in_the_environment() -> None:
     assert signalpilot.build_env(None) == utf8
 
 
+@pytest.mark.parametrize("name", ["full", "minimal", "unknown-keys"])
+def test_every_valid_contract_fixture_parses(name: str) -> None:
+    payload = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
+    document = json.loads(payload)
+
+    report = _correlate(0, payload)
+
+    assert report.available is True
+    assert report.schema == document["schema"]
+    assert len(report.findings) == len(document["analysis"]["findings"])
+    assert len(report.source_coverage) == len(document["analysis"]["source_coverage"])
+    json.dumps(report.to_dict())
+
+
 def test_the_envelope_is_mapped_into_the_report() -> None:
     report = _correlate(0, PAYLOAD, "Collecting signals...\n")
 
-    assert report.available is True
     assert report.signalpilot_version == "1.1.0"
-    assert report.run_id == "run-7"
+    assert report.run_id == "01JFQZ8M2N4R6T8V0X2Z4B6D8F"
     assert report.degraded is True
-    assert report.collection_errors == ("loki: connection refused",)
+    assert report.collection_errors == ("logs: pod checkout-7d9f8-abcde no longer exists",)
     assert report.window is not None
     assert report.window.start == "2026-12-22T14:00:00Z"
     assert report.window.step_s == 15
     assert [(item.source, item.status) for item in report.source_coverage] == [
         ("prometheus", "ok"),
+        ("events", "partial"),
         ("kube_api", "skipped"),
+        ("logs", "failed"),
     ]
-    assert report.regressions[0].metric == "latency_p95"
-    assert report.regressions[0].pct_change == pytest.approx(1.5)
+    assert report.regressions[0].metric == "cpu_throttled"
+    assert report.regressions[0].pct_change == pytest.approx(13.0)
 
     finding = report.findings[0]
     assert finding.severity == "high"
-    assert finding.resource == "Pod/api-1"
-    assert finding.container == "api"
-    assert finding.confidence == pytest.approx(0.92)
-    assert finding.rule_id == "cpu-throttle"
+    assert finding.resource == "Deployment/checkout"
+    assert finding.container == "app"
+    assert finding.confidence == pytest.approx(0.86)
+    assert finding.rule_id == "cpu_throttled"
     signal, log_cluster, git_change = finding.evidence
-    assert "cpu_throttled" in signal and "83% of CPU periods throttled" in signal
-    assert "upstream timeout" in log_cluster and "0 -> 41" in log_cluster and "new" in log_cluster
-    assert "1111111..2222222" in git_change and "lower cpu limit" in git_change
-    assert "deploy/api.yaml" in git_change
+    assert "cpu_throttled" in signal and "62% of CFS periods throttled" in signal
+    assert "request timed out" in log_cluster and "0 -> 118" in log_cluster
+    assert "(new)" in log_cluster
+    assert "1a2b3c4..9f1c2d3" in git_change and "Lower the CPU limit" in git_change
+    assert "deploy/checkout.yaml" in git_change
     assert finding.remediation == (
-        "Raise the CPU limit: kubectl set resources deploy/api --limits=cpu=2 "
-        "(expected: p95 -40%)",
-        "Watch throttling",
+        "Restore the CPU limit to 2 cores: kubectl -n shop set resources deploy/checkout "
+        "--limits=cpu=2 (expected: Throttling below 5%)",
     )
-    json.dumps(report.to_dict())
+
+
+def test_optional_contract_properties_may_be_absent() -> None:
+    def mutate(envelope: dict[str, Any]) -> None:
+        analysis = envelope["analysis"]
+        del analysis["source_coverage"][0]["detail"]
+        git_change = analysis["findings"][0]["evidence"][2]
+        del git_change["suspect_commits"], git_change["suspect_files"]
+
+    report = _correlate(0, _mutated(mutate))
+
+    assert report.source_coverage[0].detail == ""
+    assert report.findings[0].evidence[2] == "git example/checkout 1a2b3c4..9f1c2d3"
 
 
 def test_nullable_contract_fields_are_accepted() -> None:

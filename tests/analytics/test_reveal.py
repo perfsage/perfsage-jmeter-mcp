@@ -12,35 +12,10 @@ from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.analytics import reveal, slo
 from perfsage_jmeter_mcp.env import detect
 
-# Trimmed from `reveal 2.0.0 analyze sample_results.jtl --json --p99-ms 500`.
-ANALYSIS: dict[str, Any] = {
-    "config": {"p90_ms": 1000.0, "p99_ms": 500.0, "error_rate_pct": 1.0, "apdex_t": 0.5},
-    "window": {
-        "start_ms": 1735689600000,
-        "warmup_end_ms": 1735689605000,
-        "test_end_ms": 1735689614000,
-    },
-    "overall": {
-        "rows": 10,
-        "duration_s": 14.0,
-        "throughput_rps": 0.7142857142857143,
-        "error_rate_pct": 10.0,
-        "p50": 215.0,
-        "p90": 815.0,
-        "p95": 2907.5,
-        "p99": 4581.5,
-    },
-    "labels": [],
-    "slo": [
-        {"label": "GET /api/cart", "overall_compliant": False},
-        {"label": "POST /api/auth/login", "overall_compliant": True},
-    ],
-    "slo_pass": False,
-    "anomalies": {"rt_spikes": [], "error_spikes": [], "knee": None},
-    "recommendations": [],
-    "verdict": "fail",
-}
-PAYLOAD = json.dumps(ANALYSIS, indent=2)
+# Unedited `reveal analyze sample_results.jtl --json --p99-ms 500` output (Reveal 2.0.0).
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "reveal" / "analyze-sample-results.json"
+PAYLOAD = FIXTURE.read_text(encoding="utf-8")
+ANALYSIS: dict[str, Any] = json.loads(PAYLOAD)
 
 
 @pytest.fixture()
@@ -141,23 +116,36 @@ def test_the_analysis_is_summarised_and_saved(
     assert report.verdict == "fail"
     assert report.slo_pass is False
     assert report.slo_config == ANALYSIS["config"]
-    assert report.breached_labels == ("GET /api/cart",)
+    assert report.breached_labels == ("GET /api/cart", "GET /login")
     assert report.kpis == {
         "samples": 10,
         "duration_s": 14.0,
         "throughput_rps": 0.7142857142857143,
         "error_rate_pct": 10.0,
         "p50_ms": 215.0,
-        "p90_ms": 815.0,
-        "p95_ms": 2907.5,
-        "p99_ms": 4581.5,
+        "p90_ms": pytest.approx(815.0),
+        "p95_ms": pytest.approx(2907.5),
+        "p99_ms": pytest.approx(4581.5),
     }
-    assert report.warmup_seconds == 5.0
+    assert report.warmup_seconds == 0.0
     assert report.knee is None
     assert report.analysis_path == tmp_path / "out" / "analysis.json"
     assert json.loads(report.analysis_path.read_text()) == ANALYSIS
     assert report.report_url is None
     json.dumps(report.to_dict())
+
+
+def test_warmup_is_measured_from_the_first_sample(
+    jtl_file: Path, tmp_path: Path, native: None
+) -> None:
+    analysis = copy.deepcopy(ANALYSIS)
+    analysis["window"]["warmup_end_ms"] = analysis["window"]["start_ms"] + 5000
+
+    report = reveal.generate(
+        jtl_file, tmp_path / "out", runner=_Runner(stdout=json.dumps(analysis))
+    )
+
+    assert report.warmup_seconds == 5.0
 
 
 def test_a_knee_is_reported_when_present(jtl_file: Path, tmp_path: Path, native: None) -> None:

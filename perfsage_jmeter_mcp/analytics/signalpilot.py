@@ -279,11 +279,13 @@ def _git_change_summary(item: dict[str, Any], path: str) -> str:
     )
     commits = [
         f"{_get(commit, 'sha', str, commit_path)} {_get(commit, 'message', str, commit_path)}"
-        for commit, commit_path in _get_objects(item, "suspect_commits", path)
+        for commit, commit_path in (
+            _get_objects(item, "suspect_commits", path) if "suspect_commits" in item else []
+        )
     ]
     if commits:
         summary += f"; suspect commits: {', '.join(commits)}"
-    files = _get_strings(item, "suspect_files", path)
+    files = _get_strings(item, "suspect_files", path) if "suspect_files" in item else ()
     if files:
         summary += f"; suspect files: {', '.join(files)}"
     return summary
@@ -410,7 +412,7 @@ def parse_signalpilot_json(
             SourceCoverage(
                 source=_get(item, "source", str, path),
                 status=_get_choice(item, "status", _COVERAGE_STATUSES, path),
-                detail=_get(item, "detail", str, path),
+                detail=_get(item, "detail", str, path) if "detail" in item else "",
             )
             for item, path in _get_objects(analysis, "source_coverage", "analysis")
         ),

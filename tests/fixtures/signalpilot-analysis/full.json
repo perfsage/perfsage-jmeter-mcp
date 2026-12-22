@@ -1,0 +1,282 @@
+{
+  "schema": "perfsage.signalpilot.analysis/1.0",
+  "signalpilot_version": "1.1.0",
+  "analysis": {
+    "id": "a-0002",
+    "ts": "2026-12-22T14:31:00.123456Z",
+    "namespace": "shop",
+    "deployment": "checkout",
+    "revision": "7",
+    "deploy_change": {
+      "deployment": "checkout",
+      "namespace": "shop",
+      "from_revision": "6",
+      "to_revision": "7",
+      "deploy_time": "2026-12-22T13:55:00Z",
+      "image_diffs": [
+        {
+          "from_image": "shop/checkout:1.4.2",
+          "to_image": "shop/checkout:1.4.3",
+          "tag_changed": true,
+          "digest_changed": true
+        }
+      ],
+      "env_diff": {
+        "DB_POOL_SIZE": [
+          "20",
+          "10"
+        ],
+        "FEATURE_X": [
+          null,
+          "on"
+        ]
+      },
+      "resource_diffs": [
+        {
+          "container": "app",
+          "from_cpu_request": "500m",
+          "to_cpu_request": "500m",
+          "from_cpu_limit": "2",
+          "to_cpu_limit": "1",
+          "from_mem_request": null,
+          "to_mem_request": null,
+          "from_mem_limit": "4Gi",
+          "to_mem_limit": "4Gi"
+        }
+      ],
+      "config_ref_changes": [
+        "configmap/checkout-config"
+      ],
+      "replica_diff": [
+        3,
+        3
+      ],
+      "git": {
+        "type": "git_change",
+        "repo": "example/checkout",
+        "from_sha": "1a2b3c4",
+        "to_sha": "9f1c2d3",
+        "commits": [
+          {
+            "sha": "9f1c2d3",
+            "author": "dev@example.com",
+            "message": "Lower the CPU limit",
+            "files_changed": [
+              "deploy/checkout.yaml"
+            ],
+            "ts": "2026-12-22T12:00:00Z"
+          }
+        ],
+        "suspect_commits": [
+          {
+            "sha": "9f1c2d3",
+            "author": "dev@example.com",
+            "message": "Lower the CPU limit",
+            "files_changed": [
+              "deploy/checkout.yaml"
+            ],
+            "ts": "2026-12-22T12:00:00Z"
+          }
+        ],
+        "suspect_files": [
+          "deploy/checkout.yaml"
+        ]
+      },
+      "pod_annotations": {
+        "app.kubernetes.io/version": "1.4.3"
+      },
+      "pod_labels": {
+        "app": "checkout"
+      }
+    },
+    "regressions": [
+      {
+        "metric": "cpu_throttled",
+        "before_mean": 0.04,
+        "after_mean": 0.56,
+        "pct_change": 13.0,
+        "z_score": 9.4,
+        "is_regression": true
+      }
+    ],
+    "log_clusters": [
+      {
+        "type": "log_cluster",
+        "fingerprint": "c41f",
+        "template": "request timed out after <*> ms",
+        "count_before": 0,
+        "count_after": 118,
+        "is_new": true,
+        "sample_lines": [
+          "request timed out after 3000 ms"
+        ],
+        "category": "timeout"
+      }
+    ],
+    "topology": {
+      "nodes": [
+        {
+          "id": "shop/Deployment/checkout",
+          "kind": "Deployment",
+          "name": "checkout",
+          "namespace": "shop",
+          "labels": {
+            "app": "checkout"
+          }
+        },
+        {
+          "id": "shop/Service/checkout",
+          "kind": "Service",
+          "name": "checkout",
+          "namespace": "shop",
+          "labels": {}
+        }
+      ],
+      "edges": [
+        {
+          "from_id": "shop/Service/checkout",
+          "to_id": "shop/Deployment/checkout",
+          "kind": "selects"
+        }
+      ]
+    },
+    "findings": [
+      {
+        "id": "f-1",
+        "title": "CPU throttling on checkout",
+        "severity": "high",
+        "confidence": 0.86,
+        "blast_radius": 0.4,
+        "target": {
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "container": "app"
+        },
+        "evidence": [
+          {
+            "type": "signal",
+            "ts": "2026-12-22T14:05:00Z",
+            "source": "prometheus",
+            "kind": "cpu_throttled",
+            "severity": "high",
+            "target": {
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "container": "app"
+            },
+            "value": 0.62,
+            "message": "62% of CFS periods throttled",
+            "labels": {
+              "pod": "checkout-7d9f8-abcde"
+            },
+            "raw": null
+          },
+          {
+            "type": "log_cluster",
+            "fingerprint": "c41f",
+            "template": "request timed out after <*> ms",
+            "count_before": 0,
+            "count_after": 118,
+            "is_new": true,
+            "sample_lines": [
+              "request timed out after 3000 ms"
+            ],
+            "category": "timeout"
+          },
+          {
+            "type": "git_change",
+            "repo": "example/checkout",
+            "from_sha": "1a2b3c4",
+            "to_sha": "9f1c2d3",
+            "commits": [
+              {
+                "sha": "9f1c2d3",
+                "author": "dev@example.com",
+                "message": "Lower the CPU limit",
+                "files_changed": [
+                  "deploy/checkout.yaml"
+                ],
+                "ts": "2026-12-22T12:00:00Z"
+              }
+            ],
+            "suspect_commits": [
+              {
+                "sha": "9f1c2d3",
+                "author": "dev@example.com",
+                "message": "Lower the CPU limit",
+                "files_changed": [
+                  "deploy/checkout.yaml"
+                ],
+                "ts": "2026-12-22T12:00:00Z"
+              }
+            ],
+            "suspect_files": [
+              "deploy/checkout.yaml"
+            ]
+          }
+        ],
+        "explanation": "The CPU limit was halved and throttling rose with latency.",
+        "fixes": [
+          {
+            "description": "Restore the CPU limit to 2 cores",
+            "kind": "patch",
+            "kubectl_snippet": "kubectl -n shop set resources deploy/checkout --limits=cpu=2",
+            "yaml_snippet": null,
+            "expected_improvement": "Throttling below 5%",
+            "current_value": "1",
+            "proposed_value": "2"
+          }
+        ],
+        "rule_id": "cpu_throttled"
+      }
+    ],
+    "narrative": "checkout is CPU throttled.",
+    "sources_used": [
+      "prometheus",
+      "events",
+      "kube_api"
+    ],
+    "sources_succeeded": [
+      "prometheus",
+      "events"
+    ],
+    "collection_errors": [
+      "logs: pod checkout-7d9f8-abcde no longer exists"
+    ],
+    "degraded": true,
+    "ai_polished": false,
+    "duration_s": 4.2,
+    "run_id": "01JFQZ8M2N4R6T8V0X2Z4B6D8F",
+    "window": {
+      "start": "2026-12-22T14:00:00Z",
+      "end": "2026-12-22T14:30:00Z",
+      "baseline_start": "2026-12-22T13:30:00Z",
+      "baseline_end": "2026-12-22T14:00:00Z",
+      "step_s": 15
+    },
+    "source_coverage": [
+      {
+        "source": "prometheus",
+        "status": "ok",
+        "detail": "range query, step 15s"
+      },
+      {
+        "source": "events",
+        "status": "partial",
+        "detail": "events kept for about 1h"
+      },
+      {
+        "source": "kube_api",
+        "status": "skipped",
+        "detail": "current-state source"
+      },
+      {
+        "source": "logs",
+        "status": "failed",
+        "detail": "logs: pod no longer exists"
+      }
+    ]
+  }
+}
