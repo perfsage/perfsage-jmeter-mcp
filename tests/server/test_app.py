@@ -830,7 +830,7 @@ async def test_compile_report_passes_slos_url_and_token_to_reveal(
     )
 
     assert payload["ok"] is True, payload
-    assert seen["path"] == JTL
+    assert seen["path"] == tmp_path / "runs" / "r1" / "report" / "reveal" / JTL.name
     assert seen["slo_definitions"] == slo.load_slo_properties(SLO)
     assert (seen["url"], seen["name"], seen["token"]) == (
         "http://reveal.local",
@@ -878,6 +878,48 @@ async def test_compile_report_survives_a_signalpilot_failure(
     )
     assert standalone["ok"] is False
     assert standalone["error"]["type"] == "AnalysisError"
+
+
+@pytest.mark.anyio
+async def test_compile_report_sends_reveal_only_request_samples(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    header, *rows = JTL.read_text(encoding="utf-8").splitlines(keepends=True)
+    parent = (
+        "1735689600000,100,GET /slow,200,"
+        '"Number of samples in transaction : 1, number of failing samples : 0",'
+        "TG 1-1,,true,,145,148,1,1,null,90,0,5\n"
+    )
+    results = tmp_path / "results.jtl"
+    results.write_text(header + "".join(rows) + parent, encoding="utf-8")
+    RunStore(config.PerfSagePaths.for_root(tmp_path)).record(
+        "r1",
+        {
+            "results_path": str(results),
+            "window_start_ms": 1735689600000,
+            "window_end_ms": 1735689660000,
+        },
+    )
+    seen: dict[str, str] = {}
+
+    def fake_generate(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
+        seen["generate"] = path.read_text(encoding="utf-8")
+        return _local_reveal(path, output_dir)
+
+    def fake_upload(path: Path, url: str, **kwargs: object) -> str:
+        seen["upload"] = path.read_text(encoding="utf-8")
+        seen["upload_name"] = path.name
+        return "http://reveal.local/reports/x"
+
+    monkeypatch.setattr(reveal, "generate", fake_generate)
+    monkeypatch.setattr(reveal, "upload", fake_upload)
+    monkeypatch.setenv("REVEAL_URL", "http://reveal.local")
+
+    payload = await _call(server, "compile_report", {"run_id": "r1", "use_reveal": True})
+
+    assert payload["ok"] is True, payload
+    assert seen["generate"] == seen["upload"] == header + "".join(rows)
+    assert seen["upload_name"] == "results.jtl"
 
 
 @pytest.mark.anyio

@@ -252,6 +252,39 @@ def test_transaction_controller_parent_rows_are_excluded_from_counts(tmp_path: P
     assert summary.by_label[0].count == 1
 
 
+def test_request_samples_copy_drops_transaction_controller_rows(tmp_path: Path) -> None:
+    child = (
+        "1735689600000,100,GET /slow,200,OK,TG 1-1,text,true,,145,148,1,1,"
+        "http://host/slow,90,0,5\n"
+    )
+    parent = (
+        '1735689600000,100,GET /slow,200,'
+        '"Number of samples in transaction : 1, number of failing samples : 0",'
+        "TG 1-1,,true,,145,148,1,1,null,90,0,5\n"
+    )
+    source = tmp_path / "results.jtl"
+    source.write_text(_HEADER + child + parent + child)
+
+    written = jtl.write_request_samples(source, tmp_path / "out" / "results.jtl")
+
+    assert written == tmp_path / "out" / "results.jtl"
+    assert written.read_text() == _HEADER + child + child
+    assert jtl.summarize(written).overall.count == jtl.summarize(source).overall.count == 2
+
+
+def test_request_samples_copy_reports_an_unwritable_destination(tmp_path: Path) -> None:
+    source = tmp_path / "results.jtl"
+    source.write_text(_HEADER)
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file, not a directory")
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        jtl.write_request_samples(source, blocked / "results.jtl")
+
+    assert "without transaction controller rows" in excinfo.value.attempted
+    assert excinfo.value.values["path"] == str(blocked)
+
+
 def test_real_docker_loadgen_jtl_matches_http_sample_count() -> None:
     docker_jtl = (
         Path(__file__).parents[2]

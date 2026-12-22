@@ -505,6 +505,17 @@ def _reveal_section(
     run_id: str,
 ) -> reveal.RevealReport:
     """Reveal for compile_report: analysis and upload fail independently."""
+    url = reveal.resolve_reveal_url()
+    try:
+        results_path = jtl.write_request_samples(results_path, output_dir / results_path.name)
+    except errors.AnalysisError as exc:
+        failure = IntegrationFailure.from_error(exc)
+        return reveal.RevealReport(
+            available=False,
+            detail="",
+            failure=failure,
+            upload_error=failure if url is not None else None,
+        )
     try:
         summary = reveal.generate(
             results_path,
@@ -516,7 +527,6 @@ def _reveal_section(
         summary = reveal.RevealReport(
             available=False, detail="", failure=IntegrationFailure.from_error(exc)
         )
-    url = reveal.resolve_reveal_url()
     if url is None:
         return summary
     try:
