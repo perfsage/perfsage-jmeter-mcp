@@ -164,6 +164,44 @@ def _kubernetes_finding_text(finding: KubernetesFinding) -> str:
     return text
 
 
+def _reveal_lines(summary: RevealReport) -> list[str]:
+    """Reveal section body shared by Markdown and HTML."""
+    lines: list[str] = []
+    if not summary.available:
+        lines.append(f"Unavailable: {summary.detail}")
+    else:
+        config = summary.slo_config
+        status = "SLO met" if summary.slo_pass else "SLO breached"
+        lines.append(
+            f"Verdict: {str(summary.verdict).upper()} ({status}; Reveal objectives "
+            f"p90<={config['p90_ms']:g} ms, p99<={config['p99_ms']:g} ms, "
+            f"errors<={config['error_rate_pct']:g}%, {summary.engine} engine)"
+        )
+        if summary.breached_labels:
+            lines.append(f"Breached labels: {', '.join(summary.breached_labels)}")
+        kpis = summary.kpis
+        lines.append(
+            f"p50/p90/p95/p99: {_fmt(kpis['p50_ms'])} / {_fmt(kpis['p90_ms'])} / "
+            f"{_fmt(kpis['p95_ms'])} / {_fmt(kpis['p99_ms'])} ms"
+        )
+        lines.append(
+            f"Error rate: {_fmt(kpis['error_rate_pct'])}%, "
+            f"throughput: {_fmt(kpis['throughput_rps'])} req/s, "
+            f"samples: {kpis['samples']}"
+        )
+        if summary.warmup_seconds is not None:
+            lines.append(f"Warmup: {summary.warmup_seconds:.1f} s")
+        if summary.knee is not None:
+            lines.append(
+                f"Knee: {_fmt(summary.knee['knee_rps'])} req/s "
+                f"at p90 {_fmt(summary.knee['knee_p90_ms'])} ms"
+            )
+        lines.append(f"Raw analysis: {summary.analysis_path}")
+    if summary.report_url is not None:
+        lines.append(f"Report: {summary.report_url}")
+    return lines
+
+
 def render_markdown(report: PerformanceReport) -> str:
     lines: list[str] = [
         f"# Performance Report — {report.run_id}",
@@ -213,17 +251,9 @@ def render_markdown(report: PerformanceReport) -> str:
             )
         lines.extend(f"- {line}" for line in _kubernetes_context_lines(report.kubernetes))
 
-    if report.reveal is not None and not report.reveal.available:
-        lines.extend(["", "## Reveal Charts", "", f"- Unavailable: {report.reveal.detail}"])
-    elif report.reveal is not None and report.reveal.index_html is not None:
-        lines.extend(
-            [
-                "",
-                "## Reveal Charts",
-                "",
-                f"- Charts: `{report.reveal.index_html}`",
-            ]
-        )
+    if report.reveal is not None:
+        lines.extend(["", "## Reveal Analysis", ""])
+        lines.extend(f"- {line}" for line in _reveal_lines(report.reveal))
 
     if report.discovery is not None:
         lines.extend(
@@ -323,6 +353,16 @@ def render_html(report: PerformanceReport) -> str:
             for line in _kubernetes_context_lines(report.kubernetes)
         )
         k8s_html = "<ul>\n" + "\n".join(k8s_items) + "\n</ul>"
+
+    reveal_section = ""
+    if report.reveal is not None:
+        reveal_items = "\n".join(
+            f"<li>{html.escape(line)}</li>" for line in _reveal_lines(report.reveal)
+        )
+        reveal_section = (
+            f"<section>\n    <h2>Reveal Analysis</h2>\n    <ul>\n{reveal_items}\n</ul>\n"
+            "  </section>"
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -442,6 +482,7 @@ td {{
     <h2>Kubernetes Findings</h2>
     {k8s_html}
   </section>
+  {reveal_section}
 </main>
 </body>
 </html>

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from perfsage_jmeter_mcp import config
-from perfsage_jmeter_mcp.analytics import jtl
+from perfsage_jmeter_mcp.analytics import jtl, reveal, slo
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.runner import executor
 from perfsage_jmeter_mcp.server import app
@@ -704,3 +704,28 @@ async def test_correlate_with_signalpilot_passes_context_deployment_and_run_id(
     assert envs == [{"SIGNALPILOT_KUBE_CONTEXT": "staging"}]
     assert calls[0][1:3] == ["analyze", "shop"]
     assert calls[0][-4:] == ["--deployment", "api", "--run-id", "r1"]
+
+
+@pytest.mark.anyio
+async def test_compile_report_passes_slos_and_reveal_url_to_reveal(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    RunStore(config.PerfSagePaths.for_root(tmp_path)).record("r1", {"results_path": str(JTL)})
+    seen: dict[str, object] = {}
+
+    def fake_generate(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
+        seen.update(kwargs, path=path)
+        return reveal.RevealReport(available=False, detail="not installed")
+
+    monkeypatch.setattr(reveal, "generate", fake_generate)
+    monkeypatch.setenv("REVEAL_URL", "http://reveal.local")
+
+    payload = await _call(
+        server, "compile_report", {"run_id": "r1", "use_reveal": True, "slo_path": str(SLO)}
+    )
+
+    assert payload["ok"] is True, payload
+    assert seen["path"] == JTL
+    assert seen["reveal_url"] == "http://reveal.local"
+    assert seen["upload_name"] == "r1"
+    assert seen["slo_definitions"] == slo.load_slo_properties(SLO)

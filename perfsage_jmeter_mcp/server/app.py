@@ -873,8 +873,10 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         """Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
 
         Use after analyze/evaluate. Optionally evaluates SLOs, SignalPilot, and Reveal.
-        For discovery runs, set use_knee_results=true to analyze/SLO the knee step
-        JTL when a knee exists (default remains the last step for compatibility).
+        use_reveal needs the reveal binary or Docker; with REVEAL_URL set the JTL
+        is also uploaded to that server. For discovery runs, set
+        use_knee_results=true to analyze/SLO the knee step JTL when a knee exists
+        (default remains the last step for compatibility).
         Returns verdict, written paths, and the report dict.
         """
 
@@ -895,8 +897,10 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             findings = bottlenecks.analyze(summary)
 
             slo_verdict = None
+            slo_definitions: tuple[slo.SLODefinition, ...] = ()
             if slo_path is not None:
-                slo_verdict = slo.evaluate(summary, slo.load_slo_properties(Path(slo_path)))
+                slo_definitions = slo.load_slo_properties(Path(slo_path))
+                slo_verdict = slo.evaluate(summary, slo_definitions)
 
             kubernetes_report = None
             if namespace is not None:
@@ -917,6 +921,9 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                     results_path,
                     report_dir / "reveal",
                     runner=detect.make_runner(timeout=300),
+                    slo_definitions=slo_definitions,
+                    reveal_url=reveal.resolve_reveal_url(),
+                    upload_name=run_id,
                 )
 
             discovery_outcome = None

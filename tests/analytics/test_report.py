@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, signalpilot, slo
+from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
 
 JTL_FIXTURE = Path(__file__).parent / "fixtures" / "sample_results.jtl"
 SLO_FIXTURE = Path(__file__).parent / "fixtures" / "slo.properties"
@@ -219,3 +219,56 @@ def test_write_report_emits_markdown_html_and_json(tmp_path: Path) -> None:
     payload = json.loads(paths["json"].read_text())
     assert payload["run_id"] == "run-1"
     assert payload["summary"]["overall"]["p99_ms"] > 0
+
+
+def test_markdown_and_html_render_the_reveal_summary() -> None:
+    summary = reveal.RevealReport(
+        available=True,
+        detail="",
+        engine="native",
+        verdict="fail",
+        slo_pass=False,
+        slo_config={"p90_ms": 1000.0, "p99_ms": 500.0, "error_rate_pct": 1.0, "apdex_t": 0.5},
+        breached_labels=("GET /<cart>",),
+        kpis={
+            "samples": 10,
+            "duration_s": 14.0,
+            "throughput_rps": 12.5,
+            "error_rate_pct": 10.0,
+            "p50_ms": 215.0,
+            "p90_ms": 815.0,
+            "p95_ms": 2907.5,
+            "p99_ms": 4581.5,
+        },
+        warmup_seconds=5.0,
+        knee={"knee_rps": 120.0, "knee_p90_ms": 340.0},
+        analysis_path=Path("/runs/r/report/reveal/analysis.json"),
+        report_url="http://reveal.local/reports/rep-9",
+    )
+
+    built = _report(reveal=summary)
+    markdown = report.render_markdown(built)
+    page = report.render_html(built)
+
+    for expected in (
+        "Reveal Analysis",
+        "FAIL",
+        "SLO breached",
+        "4581.50",
+        "12.50 req/s",
+        "10.00%",
+        "Warmup: 5.0 s",
+        "Knee: 120.00 req/s",
+        "analysis.json",
+        "http://reveal.local/reports/rep-9",
+    ):
+        assert expected in markdown
+        assert expected in page
+    assert "GET /&lt;cart&gt;" in page
+
+
+def test_an_unavailable_reveal_is_explained() -> None:
+    built = _report(reveal=reveal.RevealReport(available=False, detail="install reveal"))
+
+    assert "Unavailable: install reveal" in report.render_markdown(built)
+    assert "Unavailable: install reveal" in report.render_html(built)

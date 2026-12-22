@@ -1,51 +1,327 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import os
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+import httpx
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.slo import SLODefinition
 from perfsage_jmeter_mcp.env.detect import CommandRunner
 
-REVEAL_IMAGE = "perfsage/reveal:latest"
-_REVEAL_REPO = "https://github.com/perfsage/reveal"
+REVEAL_IMAGE = "aashu3201/reveal:latest"
+_INSTALL_HINT = (
+    "install the reveal binary from https://github.com/perfsage/reveal/releases "
+    "(or set REVEAL_BIN), or run `docker pull aashu3201/reveal`"
+)
+_DOCKER_DAEMON_ERRORS = ("cannot connect to the docker daemon", "failed to connect to the docker")
+_UPLOAD_TIMEOUT_SECONDS = 300.0
+_EXCERPT_CHARS = 200
+_KPI_FIELDS = {
+    "samples": "rows",
+    "duration_s": "duration_s",
+    "throughput_rps": "throughput_rps",
+    "error_rate_pct": "error_rate_pct",
+    "p50_ms": "p50",
+    "p90_ms": "p90",
+    "p95_ms": "p95",
+    "p99_ms": "p99",
+}
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
 class RevealReport:
     available: bool
-    output_dir: Path | None
-    index_html: Path | None
     detail: str
+    engine: str | None = None
+    verdict: str | None = None
+    slo_pass: bool | None = None
+    slo_config: dict[str, float] = field(default_factory=dict)
+    breached_labels: tuple[str, ...] = ()
+    kpis: dict[str, float] = field(default_factory=dict)
+    warmup_seconds: float | None = None
+    knee: dict[str, float] | None = None
+    analysis_path: Path | None = None
+    report_url: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "available": self.available,
-            "output_dir": str(self.output_dir) if self.output_dir is not None else None,
-            "index_html": str(self.index_html) if self.index_html is not None else None,
             "detail": self.detail,
+            "engine": self.engine,
+            "verdict": self.verdict,
+            "slo_pass": self.slo_pass,
+            "slo_config": dict(self.slo_config),
+            "breached_labels": list(self.breached_labels),
+            "kpis": dict(self.kpis),
+            "warmup_seconds": self.warmup_seconds,
+            "knee": dict(self.knee) if self.knee is not None else None,
+            "analysis_path": (
+                str(self.analysis_path) if self.analysis_path is not None else None
+            ),
+            "report_url": self.report_url,
         }
 
 
-def build_argv(
-    jtl: Path,
-    output_dir: Path,
-    image: str = REVEAL_IMAGE,
+def _candidate_bins() -> Sequence[Path]:
+    return (
+        Path.home() / ".local" / "bin" / "reveal",
+        Path("/usr/local/bin/reveal"),
+        Path("/opt/homebrew/bin/reveal"),
+    )
+
+
+def resolve_reveal_bin() -> str | None:
+    env_bin = os.environ.get("REVEAL_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    which = shutil.which("reveal")
+    if which:
+        return which
+    for candidate in _candidate_bins():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def resolve_reveal_url() -> str | None:
+    return os.environ.get("REVEAL_URL", "").strip() or None
+
+
+def _objective_flags(definitions: Sequence[SLODefinition]) -> list[str]:
+    """Translate global SLOs to Reveal flags; the MCP has no p90 objective to pass."""
+    thresholds: dict[str, float] = {}
+    for item in definitions:
+        if item.scope == "global":
+            current = thresholds.get(item.metric, item.threshold)
+            thresholds[item.metric] = min(item.threshold, current)
+    flags: list[str] = []
+    if "p99" in thresholds:
+        flags.extend(["--p99-ms", str(float(thresholds["p99"]))])
+    if "error_rate" in thresholds:
+        flags.extend(["--error-rate-pct", str(round(thresholds["error_rate"] * 100, 6))])
+    return flags
+
+
+def build_native_argv(
+    binary: str, jtl: Path, output_dir: Path, flags: Sequence[str] = ()
 ) -> list[str]:
+    return [
+        binary,
+        "analyze",
+        str(jtl),
+        "--json",
+        "--out",
+        str(output_dir / "report.rvl"),
+        *flags,
+    ]
+
+
+def build_docker_argv(jtl: Path, flags: Sequence[str] = ()) -> list[str]:
+    source = str(jtl.resolve())
+    if ":" in source:
+        raise errors.AnalysisError(
+            attempted="mount JTL into the Reveal container",
+            failure="docker -v cannot mount a path containing ':'",
+            values={"jtl": source},
+        )
+    target = f"/data/{jtl.name}"
     return [
         "docker",
         "run",
         "--rm",
         "-v",
-        f"{jtl.parent}:/data",
-        "-v",
-        f"{output_dir}:/out",
-        image,
-        "--input",
-        f"/data/{jtl.name}",
-        "--output",
-        "/out",
+        f"{source}:{target}:ro",
+        REVEAL_IMAGE,
+        "analyze",
+        target,
+        "--json",
+        "--out",
+        "/tmp/report.rvl",
+        *flags,
     ]
+
+
+def _mismatch(path: str, expected: str, got: object) -> errors.AnalysisError:
+    return errors.AnalysisError(
+        attempted="parse Reveal analysis JSON",
+        failure="output does not match the reveal analyze --json format",
+        values={"field": path, "expected": expected, "got": repr(got)[:_EXCERPT_CHARS]},
+    )
+
+
+def _get(obj: dict[str, Any], key: str, expected: type[_T], path: str) -> _T:
+    value = obj.get(key, "<missing>")
+    if key not in obj or not isinstance(value, expected):
+        raise _mismatch(f"{path}.{key}", expected.__name__, value)
+    return value
+
+
+def _number(obj: dict[str, Any], key: str, path: str) -> float:
+    value = obj.get(key, "<missing>")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _mismatch(f"{path}.{key}", "number", value)
+    return value
+
+
+def _parse_analysis(stdout: str) -> dict[str, Any]:
+    try:
+        analysis = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise errors.AnalysisError(
+            attempted="parse Reveal analysis JSON",
+            failure="stdout is not a single JSON document",
+            values={"error": str(exc), "stdout": repr(stdout[:_EXCERPT_CHARS])},
+        ) from exc
+    if not isinstance(analysis, dict):
+        raise _mismatch("analysis", "object", analysis)
+    return analysis
+
+
+def _summarise(
+    analysis: dict[str, Any], *, engine: str, analysis_path: Path
+) -> RevealReport:
+    verdict = _get(analysis, "verdict", str, "analysis")
+    slo_pass = _get(analysis, "slo_pass", bool, "analysis")
+    overall: dict[str, Any] = _get(analysis, "overall", dict, "analysis")
+    config: dict[str, Any] = _get(analysis, "config", dict, "analysis")
+    window: dict[str, Any] = _get(analysis, "window", dict, "analysis")
+    anomalies: dict[str, Any] = _get(analysis, "anomalies", dict, "analysis")
+
+    breached: list[str] = []
+    rows: list[Any] = _get(analysis, "slo", list, "analysis")
+    for index, row in enumerate(rows):
+        path = f"analysis.slo[{index}]"
+        if not isinstance(row, dict):
+            raise _mismatch(path, "object", row)
+        if not _get(row, "overall_compliant", bool, path):
+            breached.append(_get(row, "label", str, path))
+
+    knee = None
+    if anomalies.get("knee") is not None:
+        raw_knee: dict[str, Any] = _get(anomalies, "knee", dict, "analysis.anomalies")
+        knee = {
+            key: _number(raw_knee, key, "analysis.anomalies.knee")
+            for key in ("knee_rps", "knee_p90_ms")
+        }
+
+    warmup_ms = _number(window, "warmup_end_ms", "analysis.window") - _number(
+        window, "start_ms", "analysis.window"
+    )
+    return RevealReport(
+        available=True,
+        detail="",
+        engine=engine,
+        verdict=verdict,
+        slo_pass=slo_pass,
+        slo_config={key: _number(config, key, "analysis.config") for key in config},
+        breached_labels=tuple(breached),
+        kpis={
+            name: _number(overall, source, "analysis.overall")
+            for name, source in _KPI_FIELDS.items()
+        },
+        warmup_seconds=warmup_ms / 1000,
+        knee=knee,
+        analysis_path=analysis_path,
+    )
+
+
+def _unavailable(reason: str) -> RevealReport:
+    return RevealReport(
+        available=False,
+        detail=f"Reveal is unavailable ({reason}); {_INSTALL_HINT}",
+    )
+
+
+def _analyze(
+    jtl: Path,
+    output_dir: Path,
+    *,
+    runner: CommandRunner,
+    flags: Sequence[str],
+) -> RevealReport:
+    binary = resolve_reveal_bin()
+    if binary is None:
+        engine = "docker"
+        argv = build_docker_argv(jtl, flags)
+    else:
+        engine = "native"
+        argv = build_native_argv(binary, jtl, output_dir, flags)
+    code, stdout, stderr = runner(argv)
+    reason = stderr.strip()
+
+    if engine == "docker":
+        if code == 127:
+            return _unavailable(f"no reveal binary and docker could not be run: {reason}")
+        daemon_down = any(text in reason.lower() for text in _DOCKER_DAEMON_ERRORS)
+        if code == 125 or (code != 0 and daemon_down):
+            return _unavailable(
+                f"no reveal binary and the docker daemon or image is unavailable: {reason}"
+            )
+
+    # Exit 2 is an SLO breach when an analysis was printed, else a usage error.
+    if code != 0 and not (code == 2 and stdout.strip()):
+        raise errors.AnalysisError(
+            attempted="analyse JTL with Reveal",
+            failure=reason or f"reveal exited with code {code}",
+            values={"exit_code": code, "command": argv[0], "stderr": stderr},
+        )
+
+    analysis = _parse_analysis(stdout)
+    analysis_path = output_dir / "analysis.json"
+    report = _summarise(analysis, engine=engine, analysis_path=analysis_path)
+    analysis_path.write_text(stdout, encoding="utf-8")
+    return report
+
+
+def _upload(
+    jtl: Path,
+    reveal_url: str,
+    *,
+    name: str,
+    transport: httpx.BaseTransport | None,
+) -> str:
+    """Upload *jtl* to a Reveal server and return the report's web URL."""
+
+    def _failed(failure: str) -> errors.AnalysisError:
+        return errors.AnalysisError(
+            attempted="upload JTL to Reveal",
+            failure=failure,
+            values={"host": host, "jtl": str(jtl)},
+        )
+
+    host = "<invalid REVEAL_URL>"
+    try:
+        base = httpx.URL(reveal_url.rstrip("/"))
+        if base.scheme not in ("http", "https") or not base.host:
+            raise _failed("REVEAL_URL must be an http(s) URL")
+        host = base.host
+        with (
+            httpx.Client(timeout=_UPLOAD_TIMEOUT_SECONDS, transport=transport) as client,
+            jtl.open("rb") as handle,
+        ):
+            response = client.post(
+                f"{base}/api/uploads/upload",
+                data={"name": name},
+                files={"file": (jtl.name, handle, "text/csv")},
+            )
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise _failed(str(exc) or type(exc).__name__) from exc
+
+    if not response.is_success:
+        raise _failed(f"HTTP {response.status_code}: {response.text[:_EXCERPT_CHARS]}")
+    try:
+        report_id = response.json()["report_id"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _failed(f"response has no report_id: {response.text[:_EXCERPT_CHARS]}") from exc
+    return f"{base.copy_with(userinfo=b'')}".rstrip("/") + f"/reports/{report_id}"
 
 
 def generate(
@@ -53,33 +329,23 @@ def generate(
     output_dir: Path,
     *,
     runner: CommandRunner,
-    image: str = REVEAL_IMAGE,
+    slo_definitions: Sequence[SLODefinition] = (),
+    reveal_url: str | None = None,
+    upload_name: str | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> RevealReport:
-    argv = build_argv(jtl, output_dir, image=image)
-    code, _stdout, stderr = runner(argv)
-
-    if code == 127:
-        return RevealReport(
-            available=False,
-            output_dir=None,
-            index_html=None,
-            detail=(
-                "Docker or Reveal image is unavailable; install from "
-                f"{_REVEAL_REPO} to enable JTL chart generation"
-            ),
-        )
-
-    if code != 0:
+    """Analyse *jtl* locally with Reveal and, given *reveal_url*, upload it too."""
+    if not jtl.is_file():
         raise errors.AnalysisError(
-            attempted="generate Reveal charts",
-            failure=stderr.strip() or f"reveal docker run exited with code {code}",
-            values={"exit_code": code, "stderr": stderr},
+            attempted="analyse JTL with Reveal",
+            failure="JTL file does not exist",
+            values={"jtl": str(jtl)},
         )
-
-    index_html = output_dir / "index.html"
-    return RevealReport(
-        available=True,
-        output_dir=output_dir,
-        index_html=index_html,
-        detail="",
+    output_dir.mkdir(parents=True, exist_ok=True)
+    report = _analyze(
+        jtl, output_dir, runner=runner, flags=_objective_flags(slo_definitions)
     )
+    if reveal_url is None:
+        return report
+    report_url = _upload(jtl, reveal_url, name=upload_name or jtl.name, transport=transport)
+    return replace(report, report_url=report_url)
