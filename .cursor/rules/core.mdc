@@ -30,7 +30,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Temurin macOS → `<root>/Contents/Home`; `repair_ext_jar_manifests` for slo-reporter; downloader httpx 120s + ASF checksum
 
 ## recorder Conventions
-- Frozen models; HAR `Z`→`+00:00`; fill `query` from URL when `queryString` empty
+- Frozen models; HAR `Z`→`+00:00`; empty `queryString`/Postman → `models.raw_query(url)` (split, never decoded: `a%26b` stays)
 - OpenAPI: require `openapi|swagger` + `paths` before base_url; preserve server base-path (no `urljoin`)
 - Postman: resolve collection vars; MCP `base_url` overrides `base_url`; unresolved `{{var}}`→`${var}`
 - `Flow.from_dict` wraps KeyError → `RecordingError`; explicit kind + 0 requests → `RecordingError`
@@ -46,8 +46,9 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Labels = `CapturedRequest.name`; `${x}` shown as `{x}` (JMeter expands `${}` in labels); JMX and Locust share it
 - `generator/locust.py`: static template, markers substituted in ONE `re.sub` pass, every value a `pformat` literal (never raw text, even in the docstring); hostile-input tests walk the AST
 - Locust parity with JMX: query from `elements.request_query`, sent raw (never `params=`); loops only for fixed/ramp; one label per sampler name
-- Locust secrets: two passes (by name, then copies by value → own `PERFSAGE_SECRET_*` var "recorded with the same value as …"); JSON subtree under sensitive key, XML/SOAP, multipart, URL userinfo → basic auth; unresolved `${x}` → `PERFSAGE_VAR_*`
-- Locust hosts: `--host` = first origin only; others `PERFSAGE_ORIGIN_<n>` (tool returns `origin_env`); JMX samplers keep recorded host (no override)
+- Locust secrets: two passes (by name, then copies by value ≥ 8 chars → own `PERFSAGE_SECRET_*` var); JSON subtree under sensitive key (minus descriptor names), XML incl. CDATA, GraphQL inline args (`|json`), multipart, URL userinfo → basic auth; unresolved `${x}` → `PERFSAGE_VAR_*`
+- Sensitive names: last word in `_DESCRIPTOR_WORDS` (type, method, fields…) → not secret; `key` secret unless a `_PLAIN_KEY_WORDS` word (sort, primary…); percent-encoded copies → `${ENV|url}`/`${ENV|form}`; non-finite JSON bodies kept byte for byte
+- Locust hosts: `--host` = first origin only; others `PERFSAGE_ORIGIN_<n>` by first appearance (docstring + `origin_env`), validated via `urlsplit` (port 1–65535); JMX samplers keep recorded host
 - Locust drops `br`/`zstd` from Accept-Encoding (Locust 2.48 has no brotli/zstandard dependency)
 - `WorkloadProfile.validate` rejects unknown strategy (`STRATEGIES`)
 

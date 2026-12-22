@@ -14,8 +14,16 @@
   - Correlation extractors (JSON path, regex, boundary) and cookies are replayed.
   - Think time and loops carry over as in the JMX, and users and spawn rate come from a `LoadTestShape`: fixed, ramp, stress and burst.
   - Query strings are sent exactly as the JMX sends them, never re-encoded.
-  - Recorded credentials are replaced by `PERFSAGE_SECRET_*` environment variables, so no secret is written into the file. This covers headers, query strings, and form, multipart, JSON and XML bodies, as well as URL user info, JWTs and copies of a secret anywhere. The tool returns them as `required_env`.
-  - `--host` replaces the first request's origin. Every other recorded origin is read from a `PERFSAGE_ORIGIN_<n>` variable (returned as `origin_env`) that defaults to the recorded origin.
+  - Recorded credentials are replaced by `PERFSAGE_SECRET_*` environment variables, which the tool returns as `required_env`. A value counts as a credential when its field has a credential name (password, token, API key, …); names that only describe one (`token_type`, `auth_method`, `sort_key`) do not count. Such values are found in:
+    - headers and query strings
+    - form, multipart, JSON and XML bodies (including CDATA)
+    - inline GraphQL arguments in a JSON `query`
+    - the password in URL user info
+    - JWTs anywhere.
+
+    Copies of a credential of 8 or more characters are replaced too, whether whole, inside other text or percent-encoded. Not scrubbed: shorter copies inside other text, values whose field name does not mark them as credentials, and GraphQL arguments outside a JSON body.
+  - `--host` replaces the first request's origin. Every other recorded origin is read from a `PERFSAGE_ORIGIN_<n>` variable, numbered by first appearance and returned as `origin_env`, that defaults to the recorded origin.
+  - JSON bodies with NaN, Infinity or out-of-range numbers are sent byte for byte as recorded, like the JMX.
   - Every recorded value is written as a Python literal in a single substitution pass, so traffic cannot inject code into the file.
 - The PerfSage agent pack (`plugins/perfsage`), one plugin for Cursor and Claude Code. It bundles the JMeter, SignalPilot and Reveal MCP servers and four playbooks:
   - release regression
@@ -28,6 +36,7 @@
 
 ### Fixed
 
+- A query that comes from the URL (a HAR entry with an empty `queryString`, or a Postman request) is kept as written. Before, it was decoded, so `?q=a%26b` was sent as `q=a&b` by the generated JMX.
 - A correlated path segment in a sampler name (`POST /api/cart/${cart_id}/checkout`) was expanded by JMeter at run time, so every value got its own label. Sample labels now show the segment as `{cart_id}`; the same label is used in Locust scripts.
 - `compile_report(use_reveal=true)` gave Reveal the raw JTL, in which every request of a generated plan appears twice (once more as its transaction controller), so Reveal counted each request twice. Reveal now gets a copy without those rows, in the run's `report/reveal/` folder, for analysis and upload.
 
