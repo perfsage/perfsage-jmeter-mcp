@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from perfsage_jmeter_mcp import config, errors
+from perfsage_jmeter_mcp import __version__, config, errors
 from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
 from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.correlator import engine
@@ -544,6 +544,8 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
     store = RunStore(resolved)
 
     server = FastMCP("perfsage-jmeter-mcp", instructions=SERVER_INSTRUCTIONS)
+    # FastMCP has no version argument and would report the mcp SDK version instead.
+    server._mcp_server.version = __version__
 
     @server.tool()
     def diagnose_environment() -> dict[str, Any]:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import perfsage_jmeter_mcp
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import jtl, reveal, slo
 from perfsage_jmeter_mcp.env import detect, provision
@@ -108,6 +109,10 @@ def _fake_run_result(plan: Path, run_id: str, results_path: Path) -> executor.Ru
         started_at=0.0,
         finished_at=1.0,
     )
+
+
+def test_server_reports_the_package_version_to_clients(server) -> None:
+    assert server._mcp_server.version == perfsage_jmeter_mcp.__version__
 
 
 def test_instructions_name_the_environment_gate_and_the_asf_trademark() -> None:
