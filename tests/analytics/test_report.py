@@ -131,28 +131,75 @@ def test_markdown_reports_the_full_percentile_set() -> None:
         assert percentile in markdown
 
 
-def test_markdown_includes_kubernetes_findings_when_present() -> None:
-    kubernetes = signalpilot.SignalPilotReport(
+def _kubernetes_report() -> signalpilot.SignalPilotReport:
+    return signalpilot.SignalPilotReport(
         available=True,
         namespace="shop",
         window_start_ms=0,
         window_end_ms=1000,
         findings=(
             signalpilot.KubernetesFinding(
-                title="CPU throttling on checkout-api",
+                id="f-1",
+                rule_id="cpu-throttle",
+                severity="high",
+                title="CPU throttling on <api>",
                 confidence=0.92,
-                resource="deployment/checkout-api",
-                evidence="throttled 8x",
-                remediation="kubectl set resources ...",
+                blast_radius=0.5,
+                resource="Pod/api-1",
+                namespace="shop",
+                container="api",
+                explanation="limit below demand",
+                evidence=("throttled 83%", "log cluster 0 -> 41"),
+                remediation=("kubectl set resources deploy/api --limits=cpu=2",),
             ),
         ),
         detail="",
+        regressions=(
+            signalpilot.Regression(
+                metric="latency_p95",
+                before_mean=120.0,
+                after_mean=300.0,
+                pct_change=1.5,
+                z_score=4.2,
+                is_regression=True,
+            ),
+        ),
+        source_coverage=(
+            signalpilot.SourceCoverage(source="events", status="partial", detail="1h retention"),
+        ),
+        degraded=True,
+        collection_errors=("loki: refused",),
+        window=signalpilot.AnalysisWindow(
+            start="2026-12-22T14:00:00Z",
+            end="2026-12-22T14:30:00Z",
+            baseline_start="2026-12-22T13:30:00Z",
+            baseline_end="2026-12-22T14:00:00Z",
+            step_s=15,
+        ),
     )
 
-    markdown = report.render_markdown(_report(kubernetes=kubernetes))
 
-    assert "CPU throttling on checkout-api" in markdown
-    assert "kubectl set resources" in markdown
+def test_markdown_and_html_render_the_kubernetes_analysis() -> None:
+    built = _report(kubernetes=_kubernetes_report())
+    markdown = report.render_markdown(built)
+    page = report.render_html(built)
+
+    for expected in (
+        "Pod/api-1",
+        "high",
+        "throttled 83%",
+        "log cluster 0",
+        "kubectl set resources",
+        "latency_p95",
+        "+150.0%",
+        "events: partial",
+        "loki: refused",
+        "degraded",
+        "2026-12-22T14:00:00Z",
+    ):
+        assert expected in markdown
+        assert expected in page
+    assert "CPU throttling on &lt;api&gt;" in page
 
 
 def test_html_is_self_contained_with_the_perfsage_palette() -> None:

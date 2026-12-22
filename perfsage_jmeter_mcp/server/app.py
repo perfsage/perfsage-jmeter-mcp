@@ -774,11 +774,15 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 last_results_path = result.results_path
                 return result
 
+            wall_start = time.time()
             outcome = adaptive.discover_workload(config_model, step_runner)
+            wall_end = time.time()
             recorded: dict[str, Any] = {
                 **outcome.to_dict(),
                 "run_id": discovery_run_id,
-                "created_at": time.time(),
+                "created_at": wall_end,
+                "window_start_ms": int(wall_start * 1000),
+                "window_end_ms": int(wall_end * 1000),
                 "status": outcome.stop_reason,
                 "verdict": outcome.verdict,
                 "provisioning": provisioned.to_dict(),
@@ -834,23 +838,26 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         run_id: str,
         namespace: str,
         context: str | None = None,
+        deployment: str | None = None,
     ) -> dict[str, Any]:
         """Merge Kubernetes RCA from SignalPilot for a recorded run window.
 
-        Use when client-side latency needs server-side explanation. Returns a
-        SignalPilotReport (available=False when the CLI is missing).
+        Use when client-side latency needs server-side explanation. Requires
+        SignalPilot >= 1.1. context sets the kube context; deployment narrows the
+        analysis. Returns a SignalPilotReport (available=False when the CLI is missing).
         """
 
         def _run() -> dict[str, Any]:
             recorded = store.get(run_id)
             start_ms, end_ms = _window_ms(recorded)
-            runner = detect.make_runner(timeout=120)
+            runner = detect.make_runner(timeout=120, env=signalpilot.build_env(context))
             return signalpilot.correlate(
                 namespace,
                 start_ms,
                 end_ms,
                 runner=runner,
-                context=context,
+                deployment=deployment,
+                run_id=run_id,
             ).to_dict()
 
         return _guard(_run)
@@ -899,6 +906,7 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                     start_ms,
                     end_ms,
                     runner=detect.make_runner(timeout=120),
+                    run_id=run_id,
                 )
 
             reveal_report = None

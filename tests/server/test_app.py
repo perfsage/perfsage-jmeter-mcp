@@ -10,6 +10,7 @@ from perfsage_jmeter_mcp.analytics import jtl
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.runner import executor
 from perfsage_jmeter_mcp.server import app
+from perfsage_jmeter_mcp.server.state import RunStore
 
 HAR = Path(__file__).parents[1] / "recorder" / "fixtures" / "login_flow.har"
 JTL = Path(__file__).parents[1] / "analytics" / "fixtures" / "sample_results.jtl"
@@ -605,6 +606,8 @@ async def test_discover_workload_calls_ensure_environment_and_compile_report_reh
     assert "run" in order
     assert discovered["ok"] is True
     assert discovered["provisioning"]["ready"] is True
+    recorded = RunStore(config.PerfSagePaths.for_root(tmp_path)).get(discovered["run_id"])
+    assert 0 < recorded["window_start_ms"] <= recorded["window_end_ms"]
     assert discovered.get("results_path")
     assert Path(discovered["results_path"]).is_file()
 
@@ -647,3 +650,57 @@ def test_discovery_results_path_prefers_knee_when_requested(tmp_path: Path) -> N
 
     assert default_path == last_jtl
     assert knee_path == knee_jtl
+
+
+def _fake_signalpilot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[list[str]], list[object]]:
+    calls: list[list[str]] = []
+    envs: list[object] = []
+    envelope = {
+        "schema": "perfsage.signalpilot.analysis/1.0",
+        "signalpilot_version": "1.1.0",
+        "analysis": {
+            "run_id": "r1",
+            "window": None,
+            "findings": [],
+            "regressions": [],
+            "source_coverage": [],
+            "degraded": False,
+            "collection_errors": [],
+        },
+    }
+
+    def fake_make_runner(timeout: int = 30, env: object = None) -> detect.CommandRunner:
+        envs.append(env)
+
+        def runner(argv: list[str]) -> tuple[int, str, str]:
+            calls.append(argv)
+            return 0, json.dumps(envelope), ""
+
+        return runner
+
+    monkeypatch.setattr(detect, "make_runner", fake_make_runner)
+    return calls, envs
+
+
+@pytest.mark.anyio
+async def test_correlate_with_signalpilot_passes_context_deployment_and_run_id(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    RunStore(config.PerfSagePaths.for_root(tmp_path)).record(
+        "r1", {"window_start_ms": 1735689600000, "window_end_ms": 1735689660000}
+    )
+    calls, envs = _fake_signalpilot(monkeypatch)
+
+    payload = await _call(
+        server,
+        "correlate_with_signalpilot",
+        {"run_id": "r1", "namespace": "shop", "context": "staging", "deployment": "api"},
+    )
+
+    assert payload["ok"] is True, payload
+    assert payload["available"] is True
+    assert envs == [{"SIGNALPILOT_KUBE_CONTEXT": "staging"}]
+    assert calls[0][1:3] == ["analyze", "shop"]
+    assert calls[0][-4:] == ["--deployment", "api", "--run-id", "r1"]
