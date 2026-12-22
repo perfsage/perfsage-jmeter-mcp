@@ -1,0 +1,205 @@
+{
+  "config": {
+    "p90_ms": 1000.0,
+    "p99_ms": 500.0,
+    "error_rate_pct": 1.0,
+    "apdex_t": 0.5
+  },
+  "window": {
+    "start_ms": 1735689600000,
+    "warmup_end_ms": 1735689600000,
+    "test_end_ms": 1735689614000
+  },
+  "overall": {
+    "rows": 10,
+    "duration_s": 14.0,
+    "throughput_rps": 0.7142857142857143,
+    "error_rate_pct": 10.0,
+    "error_rate_label_mean_pct": 16.666666666666664,
+    "mean": 684.0,
+    "std": 1518.6192559178369,
+    "min": 100,
+    "max": 5000,
+    "p50": 215.0,
+    "p75": 282.5,
+    "p90": 814.9999999999984,
+    "p95": 2907.499999999995,
+    "p99": 4581.500000000001,
+    "p999": 4958.149999999999
+  },
+  "labels": [
+    {
+      "label": "GET /login",
+      "count": 4,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "mean": 1332.5,
+      "std": 2445.0136332271577,
+      "min": 100,
+      "max": 5000,
+      "p50": 115.0,
+      "p90": 3536.000000000001,
+      "p95": 4267.999999999998,
+      "p99": 4853.5999999999985,
+      "mean_bytes": 1024.0,
+      "mean_latency": 1322.5,
+      "mean_connect": 5.0
+    },
+    {
+      "label": "POST /api/auth/login",
+      "count": 4,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "mean": 215.0,
+      "std": 12.909944487358056,
+      "min": 200,
+      "max": 230,
+      "p50": 215.0,
+      "p90": 227.0,
+      "p95": 228.5,
+      "p99": 229.7,
+      "mean_bytes": 1024.0,
+      "mean_latency": 205.0,
+      "mean_connect": 5.0
+    },
+    {
+      "label": "GET /api/cart",
+      "count": 2,
+      "error_count": 1,
+      "error_rate": 0.5,
+      "mean": 325.0,
+      "std": 35.35533905932738,
+      "min": 300,
+      "max": 350,
+      "p50": 325.0,
+      "p90": 345.0,
+      "p95": 347.5,
+      "p99": 349.5,
+      "mean_bytes": 1024.0,
+      "mean_latency": 315.0,
+      "mean_connect": 5.0
+    }
+  ],
+  "slo": [
+    {
+      "label": "GET /api/cart",
+      "samples": 2,
+      "p90_ms": 345.0,
+      "p99_ms": 349.5,
+      "error_rate_pct": 50.0,
+      "apdex_score": 1.0,
+      "p90_compliant": true,
+      "p99_compliant": true,
+      "error_rate_compliant": false,
+      "overall_compliant": false
+    },
+    {
+      "label": "GET /login",
+      "samples": 4,
+      "p90_ms": 3536.000000000001,
+      "p99_ms": 4853.5999999999985,
+      "error_rate_pct": 0.0,
+      "apdex_score": 0.75,
+      "p90_compliant": false,
+      "p99_compliant": false,
+      "error_rate_compliant": true,
+      "overall_compliant": false
+    },
+    {
+      "label": "POST /api/auth/login",
+      "samples": 4,
+      "p90_ms": 227.0,
+      "p99_ms": 229.7,
+      "error_rate_pct": 0.0,
+      "apdex_score": 1.0,
+      "p90_compliant": true,
+      "p99_compliant": true,
+      "error_rate_compliant": true,
+      "overall_compliant": true
+    }
+  ],
+  "slo_pass": false,
+  "anomalies": {
+    "rt_spikes": [
+      {
+        "t_ms": 1735689600000,
+        "p95": 2901.180152464033,
+        "z_score": 0.0,
+        "is_anomaly": false
+      }
+    ],
+    "error_spikes": [],
+    "knee": null
+  },
+  "recommendations": [
+    {
+      "kind": "tail_latency_ratio",
+      "severity": "critical",
+      "message": "Label 'GET /login': p99/p50 ratio is 42.2x (threshold: 10x)",
+      "data": {
+        "label": "GET /login",
+        "p50": 115.0,
+        "p99": 4853.5999999999985,
+        "ratio": 42.20521739130434
+      }
+    },
+    {
+      "kind": "slo_violation",
+      "severity": "critical",
+      "message": "Label 'GET /api/cart' fails SLO: p90=345 ms, p99=350 ms, error=50.00%",
+      "data": {
+        "error_rate_pct": 50.0,
+        "label": "GET /api/cart",
+        "p90_ms": 345.0,
+        "p99_ms": 349.5
+      }
+    },
+    {
+      "kind": "slo_violation",
+      "severity": "critical",
+      "message": "Label 'GET /login' fails SLO: p90=3536 ms, p99=4854 ms, error=0.00%",
+      "data": {
+        "error_rate_pct": 0.0,
+        "label": "GET /login",
+        "p90_ms": 3536.000000000001,
+        "p99_ms": 4853.5999999999985
+      }
+    },
+    {
+      "kind": "high_variability",
+      "severity": "warning",
+      "message": "Label 'GET /login': high response time variability (CV=1.83)",
+      "data": {
+        "cv": 1.8349070418215068,
+        "label": "GET /login",
+        "mean": 1332.5,
+        "std": 2445.0136332271577
+      }
+    },
+    {
+      "kind": "warmup_window",
+      "severity": "info",
+      "message": "Auto-detected warmup: 0.0 s; steady state starts at 0.0 s",
+      "data": {
+        "warmup_duration_s": 0.0,
+        "warmup_end_ms": 1735689600000
+      }
+    }
+  ],
+  "verdict": "fail",
+  "run": {
+    "project": null,
+    "scenario": null,
+    "run_id": null,
+    "release_version": null,
+    "git_sha": null,
+    "environment": null,
+    "testbed_fingerprint": null,
+    "ci_provider": null,
+    "ci_build_url": null,
+    "branch": null,
+    "tags": {},
+    "run_context_json": null,
+    "field_sources": {}
+  }
+}

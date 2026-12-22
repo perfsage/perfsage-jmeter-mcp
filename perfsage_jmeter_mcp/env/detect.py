@@ -15,15 +15,32 @@ from perfsage_jmeter_mcp import config
 CommandRunner: TypeAlias = Callable[[list[str]], tuple[int, str, str]]
 
 
-def make_runner(timeout: int = 30) -> CommandRunner:
-    """Return a :data:`CommandRunner` with *timeout* seconds baked in."""
+def make_runner(timeout: int = 30, env: Mapping[str, str] | None = None) -> CommandRunner:
+    """Return a :data:`CommandRunner` with *timeout* and *env* overrides baked in.
+
+    As in a POSIX shell, a missing executable exits 127, one that cannot be executed
+    exits 126 and a timeout exits 124. Output is decoded as UTF-8 on every platform.
+    """
 
     def _runner(argv: list[str]) -> tuple[int, str, str]:
+        child_env = {**os.environ, **env} if env else None
         try:
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            result = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=child_env,
+            )
             return result.returncode, result.stdout, result.stderr
-        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        except FileNotFoundError as exc:
             return 127, "", str(exc)
+        except OSError as exc:
+            return 126, "", str(exc)
+        except subprocess.TimeoutExpired as exc:
+            return 124, "", str(exc)
 
     return _runner
 

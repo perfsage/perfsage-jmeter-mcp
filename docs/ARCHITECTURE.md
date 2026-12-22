@@ -61,7 +61,7 @@ flowchart TD
 2. **Correlate** — `correlate_flow` indexes dynamic shapes (UUID, JWT, hex, cookies, …), emits extractors above the confidence floor, rewrites later requests to `${var}`, and marks Set-Cookie names as cookie-managed.
 3. **Generate** — `generate_jmx` emits a JMeter 5.6.3 plan with HTTP Defaults, Cookie Manager when needed, samplers, extractors, assertions, and thread/duration as `${__P(perfsage.threads,N)}` / `${__P(perfsage.duration,N)}` so discovery can override load without regenerating XML.
 4. **Execute** — `run_test` / `discover_workload` call `ensure_environment`, launch native or Docker JMeter, stream the JTL into always-on guardrails, and record metadata under `~/.perfsage/runs/`.
-5. **Analyze** — `analyze_results` streams the CSV JTL into per-label and overall metrics (always p95 + p99). `evaluate_slo` gates against `slo.properties`. Optional SignalPilot / Reveal enrichments attach Kubernetes RCA and charts.
+5. **Analyze** — `analyze_results` streams the CSV JTL into per-label and overall metrics (always p95 + p99). `evaluate_slo` gates against `slo.properties`. Optional SignalPilot / Reveal enrichments attach Kubernetes RCA (SignalPilot >= 1.1 JSON envelope) and a Reveal analysis.
 6. **Verdict** — `compile_report` builds Markdown/HTML/JSON led by FAIL (SLO or critical finding) → WARN (high finding) → PASS (p95/p99/throughput/samples).
 
 ## Side-effect boundary
@@ -72,6 +72,6 @@ Network downloads, plugin installs, process launches, and external CLI invocatio
 - `env/plugins.py` — Plugin Manager install + JAR manifest repair
 - `runner/executor.py` — JMeter / Docker process lifecycle
 - `analytics/signalpilot.py` — SignalPilot subprocess
-- `analytics/reveal.py` — Reveal subprocess / Docker
+- `analytics/reveal.py` — Reveal subprocess / Docker, optional upload to `REVEAL_URL`
 
 Everything else (detect probes aside from read-only `java -version` / `jmeter --version`, correlation, JMX generation, JTL math, report rendering) is free of durable host mutation.

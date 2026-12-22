@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+import pytest
 
 from perfsage_jmeter_mcp import config
 from perfsage_jmeter_mcp.env import detect
@@ -242,3 +245,62 @@ def test_host_platform_current_returns_valid_values() -> None:
     host = detect.HostPlatform.current()
     assert host.system in {"darwin", "linux", "windows"}
     assert host.arch in {"x64", "aarch64"}
+
+
+def test_make_runner_passes_env_overrides_to_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERFSAGE_INHERITED", "kept")
+    runner = detect.make_runner(env={"PERFSAGE_OVERRIDE": "set"})
+
+    code, stdout, _ = runner(
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ['PERFSAGE_INHERITED'], os.environ['PERFSAGE_OVERRIDE'])",
+        ]
+    )
+
+    assert (code, stdout.strip()) == (0, "kept set")
+
+
+def test_make_runner_reports_a_timeout_as_124_not_missing_command() -> None:
+    runner = detect.make_runner(timeout=1)
+
+    code, _, stderr = runner([sys.executable, "-c", "import time; time.sleep(5)"])
+
+    assert code == 124
+    assert "timed out" in stderr
+
+
+@pytest.mark.parametrize("kind", ["not_executable", "directory", "wrong_format"])
+def test_make_runner_reports_an_unrunnable_command_as_126(tmp_path: Path, kind: str) -> None:
+    target = tmp_path / "tool"
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_bytes(b"\x00\x01\x02 not a program")
+        target.chmod(0o755 if kind == "wrong_format" else 0o644)
+
+    code, stdout, stderr = detect.make_runner()([str(target)])
+
+    assert (code, stdout) == (126, "")
+    assert str(target) in stderr
+
+
+def test_make_runner_decodes_utf8_and_replaces_bad_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    real_run = detect.subprocess.run
+
+    def spy(argv: list[str], **kwargs: object) -> object:
+        seen.update(kwargs)
+        return real_run(argv, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(detect.subprocess, "run", spy)
+
+    code, stdout, _ = detect.make_runner()(
+        [sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'caf\xc3\xa9 \xff')"]
+    )
+
+    assert (code, stdout) == (0, "café \ufffd")
+    assert (seen["encoding"], seen["errors"]) == ("utf-8", "replace")
