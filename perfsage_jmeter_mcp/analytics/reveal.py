@@ -141,24 +141,29 @@ def build_native_argv(
 def build_docker_argv(jtl: PurePath, flags: Sequence[str] = (), *, name: str) -> list[str]:
     """Argv for the container; *jtl* must be absolute.
 
-    ``--mount`` (unlike ``-v``) carries drive letters and colons, but is comma-separated.
+    ``-v`` is used where it can be: Apple's container runtime cannot bind a single file
+    with ``--mount``. Paths with a colon (Windows drive letters) need ``--mount``, which
+    is comma-separated.
     """
     source = str(jtl)
-    if "," in source or '"' in source:
-        raise errors.AnalysisError(
-            attempted="mount JTL into the Reveal container",
-            failure="docker --mount cannot carry a path containing ',' or '\"'",
-            values={"jtl": source},
-        )
     target = f"/data/{jtl.name}"
+    if ":" not in source:
+        mount = ["-v", f"{source}:{target}:ro"]
+    else:
+        if "," in source or '"' in source:
+            raise errors.AnalysisError(
+                attempted="mount JTL into the Reveal container",
+                failure="docker --mount cannot carry a path containing ',' or '\"'",
+                values={"jtl": source},
+            )
+        mount = ["--mount", f"type=bind,source={source},target={target},readonly"]
     return [
         "docker",
         "run",
         "--rm",
         "--name",
         name,
-        "--mount",
-        f"type=bind,source={source},target={target},readonly",
+        *mount,
         REVEAL_IMAGE,
         "analyze",
         target,

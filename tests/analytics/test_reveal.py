@@ -81,8 +81,8 @@ def test_docker_fallback_mounts_only_the_jtl_read_only(
             "--rm",
             "--name",
             f"perfsage-reveal-{UUID(int=1).hex}",
-            "--mount",
-            f"type=bind,source={jtl_file},target=/data/results.jtl,readonly",
+            "-v",
+            f"{jtl_file}:/data/results.jtl:ro",
             "aashu3201/reveal:latest",
             "analyze",
             "/data/results.jtl",
@@ -99,22 +99,39 @@ def test_docker_fallback_mounts_only_the_jtl_read_only(
     [
         PureWindowsPath(r"C:\Users\Ana Maria\runs\results.jtl"),
         PurePosixPath("/home/ana/runs/a:b/results.jtl"),
+        PurePosixPath("/home/ana/runs/results-10:30.jtl"),
     ],
 )
 def test_docker_mount_carries_drive_letters_and_colons(path: PurePath) -> None:
     argv = reveal.build_docker_argv(path, name="n")
 
-    assert f"type=bind,source={path},target=/data/results.jtl,readonly" in argv
+    mount = f"type=bind,source={path},target=/data/{path.name},readonly"
+    assert argv[argv.index("--mount") + 1] == mount
 
 
 @pytest.mark.parametrize(
-    "path", ["/runs/a,b/results.jtl", "/runs/results,1.jtl", '/runs/a"b/results.jtl']
+    "path", ["/runs/a,b/results.jtl", "/runs/results,1.jtl", '/runs/a "b"/results.jtl']
 )
-def test_docker_mount_rejects_commas_and_quotes(path: str) -> None:
-    with pytest.raises(errors.AnalysisError) as excinfo:
-        reveal.build_docker_argv(PurePosixPath(path), name="n")
+def test_docker_volume_carries_commas_quotes_and_spaces(path: str) -> None:
+    argv = reveal.build_docker_argv(PurePosixPath(path), name="n")
 
-    assert excinfo.value.values["jtl"] == path
+    assert argv[argv.index("-v") + 1] == f"{path}:/data/{PurePosixPath(path).name}:ro"
+    assert "--mount" not in argv
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PureWindowsPath(r"C:\runs\a,b\results.jtl"),
+        PurePosixPath("/runs/results:1,2.jtl"),
+        PurePosixPath('/runs/a:"b/results.jtl'),
+    ],
+)
+def test_docker_mount_rejects_commas_and_quotes(path: PurePath) -> None:
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.build_docker_argv(path, name="n")
+
+    assert excinfo.value.values["jtl"] == str(path)
 
 
 @pytest.mark.parametrize("cleanup", [(0, "", ""), (1, "", "No such container")])
