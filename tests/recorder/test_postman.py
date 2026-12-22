@@ -83,3 +83,17 @@ def test_mcp_base_url_overrides_collection_and_unresolved_base_url() -> None:
     assert flow.requests[0].host == "httpbingo.org"
     # unresolved runtime secrets still become JMeter vars
     assert flow.requests[1].headers["Authorization"] == "Bearer ${token}"
+
+
+def test_a_query_from_the_url_is_kept_raw() -> None:
+    flow = postman.parse_postman(
+        {
+            "info": {"name": "raw"},
+            "item": [
+                {"name": "s", "request": {"method": "GET", "url": "https://api.test/s?q=a%26b&x=1+2"}}
+            ],
+        },
+        name="raw",
+    )
+
+    assert flow.requests[0].query == {"q": "a%26b", "x": "1+2"}

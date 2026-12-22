@@ -11,6 +11,16 @@ from perfsage_jmeter_mcp import errors
 _LABEL_VARIABLE = re.compile(r"\$\{([^}]*)\}")
 
 
+def raw_query(url: str) -> dict[str, str]:
+    """Query arguments exactly as written in the URL, never percent- or plus-decoded."""
+    query: dict[str, str] = {}
+    for piece in urlsplit(url).query.split("&"):
+        if piece:
+            name, _, value = piece.partition("=")
+            query[name] = value
+    return query
+
+
 @dataclasses.dataclass(frozen=True)
 class CapturedResponse:
     status: int

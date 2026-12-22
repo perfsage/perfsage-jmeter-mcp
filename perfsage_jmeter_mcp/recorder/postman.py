@@ -4,10 +4,9 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
 
 from perfsage_jmeter_mcp.errors import RecordingError
-from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow, raw_query
 
 _SYNTHETIC_RESPONSE = CapturedResponse(status=0, headers={}, body="", mime_type="")
 
@@ -77,10 +76,6 @@ def _extract_body(
     return None, None
 
 
-def _query_from_url(url: str) -> dict[str, str]:
-    return {name: value for name, value in parse_qsl(urlsplit(url).query, keep_blank_values=True)}
-
-
 def parse_postman(
     document: dict[str, Any],
     *,
@@ -112,7 +107,7 @@ def parse_postman(
                         method=method,
                         url=url,
                         headers=headers,
-                        query=_query_from_url(url),
+                        query=raw_query(url),
                         body=body_data,
                         mime_type=mime_type,
                         response=_SYNTHETIC_RESPONSE,

@@ -151,3 +151,26 @@ def test_generated_jmx_preserves_url_query_on_sampler_path(tmp_path: Path) -> No
     assert (
         sampler_path.text is not None and "_limit=2" in sampler_path.text
     ) or "_limit" in arg_names
+
+
+def test_a_query_from_the_url_is_kept_raw() -> None:
+    flow = har.parse_har(
+        {
+            "log": {
+                "entries": [
+                    {
+                        "startedDateTime": "2026-08-09T00:00:00.000Z",
+                        "request": {
+                            "method": "GET",
+                            "url": "https://example.test/s?q=a%26b&x=1+2&flag",
+                            "queryString": [],
+                        },
+                        "response": {"status": 200, "content": {"text": ""}},
+                    }
+                ]
+            }
+        },
+        name="raw",
+    )
+
+    assert flow.requests[0].query == {"q": "a%26b", "x": "1+2", "flag": ""}

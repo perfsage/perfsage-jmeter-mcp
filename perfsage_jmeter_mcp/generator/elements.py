@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
-from urllib.parse import parse_qsl, urlsplit
 
 from perfsage_jmeter_mcp.correlator.engine import Extractor
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
-from perfsage_jmeter_mcp.recorder.models import CapturedRequest
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, raw_query
 
 
 def _elem(
@@ -317,13 +316,7 @@ def cache_manager() -> ET.Element:
 
 def request_query(request: CapturedRequest) -> dict[str, str]:
     """Query arguments as the sampler sends them: raw, never re-encoded."""
-    query = dict(request.query)
-    if not query:
-        query = {
-            name: value
-            for name, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
-        }
-    return query
+    return dict(request.query) or raw_query(request.url)
 
 
 def http_sampler(request: CapturedRequest) -> ET.Element:
