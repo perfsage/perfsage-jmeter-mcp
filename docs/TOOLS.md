@@ -696,7 +696,7 @@ Merge Kubernetes RCA from SignalPilot for a recorded run window.
 }
 ```
 
-`pct_change` is a fraction (`1.5` = +150%). A response that does not match the `analysis/1.x` contract is an `AnalysisError` naming the field.
+`pct_change` is a fraction (`1.5` = +150%). A response that does not match the `analysis/1.x` contract is an `AnalysisError` naming the field. A degraded analysis with no findings is reported as incomplete, not as a clean result.
 
 ---
 
@@ -739,10 +739,27 @@ Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
 Needs either:
 
 - the `reveal` binary (2.x) from [releases](https://github.com/perfsage/reveal/releases), found via `REVEAL_BIN`, `PATH`, `~/.local/bin`, `/usr/local/bin` or `/opt/homebrew/bin`; or
-- Docker, which runs `aashu3201/reveal:latest analyze` with the JTL mounted read-only.
+- Docker, which runs `aashu3201/reveal:latest analyze` with the JTL bind-mounted read-only (`--mount`; a path containing `,` is rejected). A container still running at the timeout is removed.
 
 With neither, `report.reveal.available` is `false` and `detail` says how to install. Global `p99` and `error_rate` SLOs from `slo_path` become `--p99-ms` / `--error-rate-pct`; the p90 objective stays at Reveal's default (1000 ms), so Reveal's verdict can differ from the MCP verdict and does not change it.
 
 `report.reveal` holds `engine`, `verdict`, `slo_pass`, `slo_config`, `breached_labels`, `kpis` (p50/p90/p95/p99, error rate %, throughput, samples), `warmup_seconds`, `knee`, `analysis_path` (raw JSON under the run's `report/reveal/`) and `report_url`.
 
-Set `REVEAL_URL` to also upload the JTL to a running Reveal server (`POST /api/uploads/upload`); `report_url` links to it. An upload failure fails the call with `AnalysisError`.
+Set `REVEAL_URL` to also upload the JTL to a running Reveal server (`POST /api/uploads/upload`); `report_url` links to it. The upload is independent of the local analysis.
+
+**`REVEAL_TOKEN`** (optional): an API token with the `ingest` scope (`rvl_…`, Reveal 2.1; `reveal token create --name mcp --scope ingest`), sent as `Authorization: Bearer <token>`. It is never written to reports or error values. HTTP 401/403 reads `token missing or lacks ingest scope`. Do not combine it with credentials in `REVEAL_URL`, and use `https` for a server that is not on this machine.
+
+### Integration failures
+
+`compile_report` always delivers the JTL analysis and SLO verdict. If SignalPilot, the Reveal analysis or the upload fails, that section reads `FAILED` with `attempted`, `failure` and `values` (not the same as "not installed", which reads `Unavailable`), and the failure is flagged beside the verdict:
+
+```json
+{
+  "verdict": "PASS: …",
+  "integration_failures": [
+    { "integration": "Reveal upload", "attempted": "upload JTL to Reveal", "failure": "…", "values": { "host": "reveal.local" } }
+  ]
+}
+```
+
+The same detail is in `report.kubernetes.failure`, `report.reveal.failure` and `report.reveal.upload_error`. The verdict does not include failed integrations, so CI gates should also check `integration_failures`. The standalone `correlate_with_signalpilot` tool returns `ok: false` instead.

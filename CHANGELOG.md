@@ -10,7 +10,14 @@
 - `discover_workload` runs record their time window, so they can be correlated.
 - `__version__` matches the package version.
 
+- `compile_report` no longer aborts when SignalPilot, Reveal or the upload fails; the section reads FAILED and `integration_failures` flags it beside the verdict.
+- A tool that cannot be executed (permissions, directory, wrong architecture) is a structured error (exit 126); subprocess output is decoded as UTF-8 on every platform.
+- The Docker fallback works with Windows drive-letter paths and removes its container after a timeout.
+- A degraded SignalPilot analysis with no findings is reported as incomplete.
+
 ### Added
+
+- `REVEAL_TOKEN` bearer authentication for uploads.
 
 - `deployment` parameter on `correlate_with_signalpilot`.
 - Regressions, source coverage, degraded state and analysis window in reports.

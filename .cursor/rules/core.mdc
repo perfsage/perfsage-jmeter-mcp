@@ -57,7 +57,10 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - JTL: skip unparseable rows + TC parents + truncated labels (`GE`/`POS`/…); seek+skip partial last line
 - Metrics `to_dict` rounds floats 2dp; report Markdown includes “Recommended next step”
 - Dominant UnknownHost → connectivity finding; latency SLOs skipped/explained; error_rate still judged
-- `make_runner(timeout, env)`: 127 = missing command, 124 = timeout (never treat as not installed)
+- `make_runner(timeout, env)`: 127 missing, 126 unrunnable, 124 timeout (only 127 = not installed); UTF-8 decode
+- `compile_report` never aborts on an integration error: record `IntegrationFailure`, flag it; standalone tools raise
+- Contract fixtures in `tests/fixtures/` are copies/real output, never hand-written
+- `REVEAL_TOKEN` → bearer on upload; redact before truncating, never in reports
 - SignalPilot >=1.1: `analyze NS --window A..B --format json`; context via `SIGNALPILOT_KUBE_CONTEXT`; envelope `perfsage.signalpilot.analysis/1.x`; shape mismatch raises; exit 127 → available=False
 - Reveal 2.x: `REVEAL_BIN`/PATH else docker `aashu3201/reveal` (125/127 → unavailable); `analyze --json`; p99/error SLOs mapped, p90 default; `REVEAL_URL` uploads; verdict does not change MCP verdict
 - `html_report` null unless dir exists; discovery `compile_report(use_knee_results=True)` prefers knee-step JTL
