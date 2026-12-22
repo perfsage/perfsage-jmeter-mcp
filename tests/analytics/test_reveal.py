@@ -100,6 +100,7 @@ def test_docker_fallback_mounts_only_the_jtl_read_only(
         PureWindowsPath(r"C:\Users\Ana Maria\runs\results.jtl"),
         PurePosixPath("/home/ana/runs/a:b/results.jtl"),
         PurePosixPath("/home/ana/runs/results-10:30.jtl"),
+        PureWindowsPath(r"\\server\share\results.jtl"),
     ],
 )
 def test_docker_mount_carries_drive_letters_and_colons(path: PurePath) -> None:

@@ -147,7 +147,7 @@ def build_docker_argv(jtl: PurePath, flags: Sequence[str] = (), *, name: str) ->
     """
     source = str(jtl)
     target = f"/data/{jtl.name}"
-    if ":" not in source:
+    if source.startswith("/") and ":" not in source:
         mount = ["-v", f"{source}:{target}:ro"]
     else:
         if "," in source or '"' in source:
