@@ -648,31 +648,55 @@ Gate JTL results against an `slo.properties` file.
 
 ## `correlate_with_signalpilot`
 
-Merge Kubernetes RCA from SignalPilot for a recorded run window. When the CLI is missing, returns `available=false` (not an error).
+Merge Kubernetes RCA from SignalPilot for a recorded run window.
+
+**Requires SignalPilot >= 1.1** (`pip install -U perfsage-signalpilot`). When the CLI is missing, returns `available=false` (not an error). SignalPilot 1.0 returns an upgrade error.
 
 **Parameters:**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `run_id` | str | required | Previously recorded run |
+| `run_id` | str | required | Run recorded by `run_test` or `discover_workload` |
 | `namespace` | str | required | Kubernetes namespace |
-| `context` | str \| null | `null` | Optional kube context |
+| `context` | str \| null | `null` | Kube context, passed as `SIGNALPILOT_KUBE_CONTEXT` |
+| `deployment` | str \| null | `null` | Limit the analysis to one deployment |
 
-**Example call:** `correlate_with_signalpilot(run_id="doc-sample-sp", namespace="shop")`
+**Environment:** `SIGNALPILOT_BIN`, `SIGNALPILOT_KUBECONFIG`, `SIGNALPILOT_PROMETHEUS_URL`. Windows that ended more than a few minutes ago need Prometheus.
 
-**Example response (CLI absent):**
+**Invocation:** `signalpilot analyze <namespace> --window START..END --format json --run-id <run_id> [--deployment NAME]`
+
+**Example call:** `correlate_with_signalpilot(run_id="run-7", namespace="shop", context="staging")`
+
+**Example response (illustrative values, truncated):**
 
 ```json
 {
   "ok": true,
-  "available": false,
+  "available": true,
   "namespace": "shop",
-  "window_start_ms": 0,
-  "window_end_ms": 60000,
-  "findings": [],
-  "detail": "SignalPilot is not installed; install from https://github.com/perfsage/signalpilot to enable Kubernetes RCA correlation"
+  "schema": "perfsage.signalpilot.analysis/1.0",
+  "signalpilot_version": "1.1.0",
+  "run_id": "run-7",
+  "window": { "start": "2026-12-22T14:00:00Z", "end": "2026-12-22T14:30:00Z", "step_s": 15 },
+  "findings": [
+    {
+      "severity": "high",
+      "title": "CPU throttling on api",
+      "resource": "Pod/api-1",
+      "confidence": 0.92,
+      "evidence": ["prometheus/cpu_throttled [high] Pod/api-1 at 2026-12-22T14:05:00Z: 83% of CPU periods throttled (value=0.83)"],
+      "remediation": ["Raise the CPU limit: kubectl set resources deploy/api --limits=cpu=2"]
+    }
+  ],
+  "regressions": [{ "metric": "latency_p95", "before_mean": 120.0, "after_mean": 300.0, "pct_change": 1.5, "z_score": 4.2, "is_regression": true }],
+  "source_coverage": [{ "source": "kube_api", "status": "skipped", "detail": "current-state source" }],
+  "degraded": false,
+  "collection_errors": [],
+  "detail": ""
 }
 ```
+
+`pct_change` is a fraction (`1.5` = +150%). A response that does not match the `analysis/1.x` contract is an `AnalysisError` naming the field.
 
 ---
 
@@ -687,7 +711,8 @@ Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
 | `run_id` | str | required | Previously recorded run |
 | `slo_path` | str \| null | `null` | Optional SLO file |
 | `namespace` | str \| null | `null` | Optional SignalPilot namespace |
-| `use_reveal` | bool | `false` | Invoke Reveal when true |
+| `use_reveal` | bool | `false` | Add a Reveal analysis (see below) |
+| `use_knee_results` | bool | `false` | For discovery runs, report on the knee step |
 
 **Example call:** `compile_report(run_id="doc-sample-1", slo_path="tests/analytics/fixtures/slo.properties")`
 
@@ -708,3 +733,16 @@ Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
   }
 }
 ```
+
+### Reveal analysis (`use_reveal=true`)
+
+Needs either:
+
+- the `reveal` binary (2.x) from [releases](https://github.com/perfsage/reveal/releases), found via `REVEAL_BIN`, `PATH`, `~/.local/bin`, `/usr/local/bin` or `/opt/homebrew/bin`; or
+- Docker, which runs `aashu3201/reveal:latest analyze` with the JTL mounted read-only.
+
+With neither, `report.reveal.available` is `false` and `detail` says how to install. Global `p99` and `error_rate` SLOs from `slo_path` become `--p99-ms` / `--error-rate-pct`; the p90 objective stays at Reveal's default (1000 ms), so Reveal's verdict can differ from the MCP verdict and does not change it.
+
+`report.reveal` holds `engine`, `verdict`, `slo_pass`, `slo_config`, `breached_labels`, `kpis` (p50/p90/p95/p99, error rate %, throughput, samples), `warmup_seconds`, `knee`, `analysis_path` (raw JSON under the run's `report/reveal/`) and `report_url`.
+
+Set `REVEAL_URL` to also upload the JTL to a running Reveal server (`POST /api/uploads/upload`); `report_url` links to it. An upload failure fails the call with `AnalysisError`.

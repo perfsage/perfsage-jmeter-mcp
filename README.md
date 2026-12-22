@@ -94,7 +94,7 @@ That’s the whole onboarding.
 | ❌ Manual regex correlation for every token | ✅ `correlate_flow` detects CSRF / JWT / session IDs and wires extractors |
 | ❌ Guessing thread counts | ✅ `discover_workload` finds the knee, recommends **80%** sustained load |
 | ❌ Average latency gates that lie | ✅ Reports always include **p95 + p99** + SLO verdict |
-| ❌ Client metrics disconnected from K8s | ✅ Optional [SignalPilot](https://github.com/perfsage/signalpilot) RCA + [Reveal](https://github.com/perfsage/reveal) charts |
+| ❌ Client metrics disconnected from K8s | ✅ Optional [SignalPilot](https://github.com/perfsage/signalpilot) RCA + [Reveal](https://github.com/perfsage/reveal) analysis |
 
 ---
 
@@ -151,7 +151,7 @@ Agent: compile_report → PASS/WARN/FAIL leading with p95 + p99
 | 📈 `discover_workload` | Adaptive knee-point discovery |
 | 📊 `analyze_results` | JTL → metrics, bottlenecks, p95/p99 |
 | ✅ `evaluate_slo` | Gate against `slo.properties` |
-| ☸️ `correlate_with_signalpilot` | Merge Kubernetes RCA for the test window |
+| ☸️ `correlate_with_signalpilot` | Merge Kubernetes RCA for the test window (SignalPilot ≥ 1.1) |
 | 📦 `compile_report` | Unified Markdown + HTML + JSON |
 
 Full schemas & sample payloads: [`docs/TOOLS.md`](./docs/TOOLS.md)
@@ -178,10 +178,15 @@ Every JMeter-touching tool calls `ensure_environment` first:
 
 | Project | Role |
 |---|---|
-| [Reveal](https://github.com/perfsage/reveal) | JTL analysis + chart pack |
+| [Reveal](https://github.com/perfsage/reveal) | JTL analysis for `compile_report(use_reveal=true)` |
 | [SLO Reporter](https://github.com/perfsage/perfsage-slo-reporter) | SLO gate format + Backend Listener |
 | [SignalPilot](https://github.com/perfsage/signalpilot) | Kubernetes RCA for the test window |
 | [perfsage.com](https://perfsage.com) | Brand home · Field Notes · tools |
+
+Both integrations are optional:
+
+- **SignalPilot ≥ 1.1**: `pip install -U perfsage-signalpilot` (or set `SIGNALPILOT_BIN`). Past test windows need Prometheus (`SIGNALPILOT_PROMETHEUS_URL`).
+- **Reveal**: the [`reveal` binary](https://github.com/perfsage/reveal/releases) (or `REVEAL_BIN`), or Docker with `docker pull aashu3201/reveal`. Set `REVEAL_URL` to also upload results to a Reveal server.
 
 ---
 
