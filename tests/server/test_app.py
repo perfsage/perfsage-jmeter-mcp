@@ -9,6 +9,7 @@ import perfsage_jmeter_mcp
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import jtl, reveal, slo
 from perfsage_jmeter_mcp.env import detect, provision
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
 from perfsage_jmeter_mcp.runner import executor
 from perfsage_jmeter_mcp.server import app
 from perfsage_jmeter_mcp.server.state import RunStore
@@ -412,13 +413,66 @@ async def test_generate_locust_writes_a_locustfile_without_secrets(
     assert "Bearer ${token}" in source
     assert generated["required_env"] == [
         {
+            "name": "PERFSAGE_SECRET_USER",
+            "description": '"user" in the body of POST /api/auth/login '
+            "(recorded with the same value as PERFSAGE_SECRET_PASS)",
+            "secret": True,
+        },
+        {
             "name": "PERFSAGE_SECRET_PASS",
             "description": '"pass" in the body of POST /api/auth/login',
             "secret": True,
-        }
+        },
     ]
     assert generated["command"] == f"locust -f {out} --headless"
     assert "PERFSAGE_SECRET_PASS" in generated["next_action"]
+    assert generated["origin_env"] == []
+    assert "--host replaces https://shop.perfsage.test" in generated["next_action"]
+
+
+@pytest.mark.anyio
+async def test_generate_locust_names_the_variables_for_other_origins(
+    server, tmp_path: Path
+) -> None:
+    flow = Flow(
+        name="two-hosts",
+        source="har",
+        requests=tuple(
+            CapturedRequest(
+                index=index,
+                method="GET",
+                url=url,
+                headers={},
+                query={},
+                body=None,
+                mime_type=None,
+                response=CapturedResponse(status=200, headers={}, body="", mime_type=""),
+                started_at=float(index),
+            )
+            for index, url in enumerate(("https://app.test/a", "https://auth.test/token"))
+        ),
+    )
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": flow.to_dict(),
+            "correlation_report": {"correlations": [], "suggestions": [], "cookie_managed": []},
+            "workload": {"threads": 1, "duration_seconds": 10},
+            "output_path": str(tmp_path / "locustfile.py"),
+        },
+    )
+
+    assert generated["required_env"] == []
+    assert generated["origin_env"] == [
+        {
+            "name": "PERFSAGE_ORIGIN_2",
+            "description": "origin of GET /token (recorded: https://auth.test)",
+            "secret": False,
+        }
+    ]
+    assert "--host replaces https://app.test" in generated["next_action"]
+    assert "PERFSAGE_ORIGIN_2" in generated["next_action"]
 
 
 @pytest.mark.anyio

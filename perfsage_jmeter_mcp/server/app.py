@@ -695,8 +695,11 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
         Use after correlate_flow, like generate_jmx. Request names match the JMX
         samplers; extractors, cookies, think time, users and spawn rate are kept.
         Recorded credentials are replaced by environment variables listed in
-        required_env. Returns path, locustfile (or locustfile_truncated),
-        required_env and the command to run it headless.
+        required_env. Locust's --host replaces only the first request's origin;
+        each other recorded origin is read from the variable listed in
+        origin_env (default: the recorded origin). Returns path, locustfile (or
+        locustfile_truncated), required_env, origin_env and the command to run
+        it headless.
         """
 
         def _run() -> dict[str, Any]:
@@ -714,12 +717,21 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             required = [item.to_dict() for item in script.required_env]
             if required:
                 names = ", ".join(item["name"] for item in required)
-                next_action = f"Set {names} in the environment, then run: {command}"
+                next_action = f"Set {names} in the environment, then run: {command}."
             else:
-                next_action = f"Run: {command} (add --host to target another server)."
+                next_action = f"Run: {command}."
+            next_action += f" --host replaces {script.host} only"
+            if script.origin_env:
+                origins = ", ".join(item.name for item in script.origin_env)
+                next_action += (
+                    f"; set {origins} to send the other recorded origins elsewhere"
+                    " (each defaults to its recorded origin)"
+                )
+            next_action += "."
             payload: dict[str, Any] = {
                 "path": str(path),
                 "required_env": required,
+                "origin_env": [item.to_dict() for item in script.origin_env],
                 "command": command,
                 "next_action": next_action,
             }

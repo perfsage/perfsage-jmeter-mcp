@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import threading
 import uuid
+from base64 import b64encode
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from perfsage_jmeter_mcp.correlator import engine
 from perfsage_jmeter_mcp.generator.locust import write_locustfile
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
 from perfsage_jmeter_mcp.recorder import har
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
 
 pytestmark = pytest.mark.e2e
 
@@ -94,7 +96,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if session is None or session["id"] != session_id:
                 self._reject("unknown session, token or cookie")
                 return
-            cart_id = f"c-{secrets.randbelow(9000) + 1000}"
+            cart_id = f"c-{secrets.token_hex(8)}"
             with self.shop.lock:
                 self.shop.carts[cart_id] = session_id
             self._send(200, json.dumps({"cart_id": cart_id, "items": []}), "application/json")
@@ -167,7 +169,10 @@ def test_generated_locustfile_runs_headless_without_failures(
         WorkloadProfile.ramp(threads=4, ramp_up_seconds=2, duration_seconds=6),
         path=locustfile,
     )
-    assert [item.name for item in script.required_env] == ["PERFSAGE_SECRET_PASS"]
+    assert [item.name for item in script.required_env] == [
+        "PERFSAGE_SECRET_USER",
+        "PERFSAGE_SECRET_PASS",
+    ]
     assert '"pass":"demo"' not in script.source
 
     proc = subprocess.run(
@@ -182,7 +187,7 @@ def test_generated_locustfile_runs_headless_without_failures(
             str(tmp_path / "run"),
             "--only-summary",
         ],
-        env={**os.environ, "PERFSAGE_SECRET_PASS": "demo"},
+        env={**os.environ, "PERFSAGE_SECRET_USER": "demo", "PERFSAGE_SECRET_PASS": "demo"},
         capture_output=True,
         text=True,
         timeout=120,
@@ -202,3 +207,127 @@ def test_generated_locustfile_runs_headless_without_failures(
         assert int(rows[name]["Failure Count"]) == 0, name
     assert state.rejected == []
     assert state.orders > 0
+
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    """Answers 200 and records the raw request line, headers and body."""
+
+    seen: list[tuple[str, dict[str, str], bytes]]
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return None
+
+    def _answer(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        self.seen.append((self.path, dict(self.headers), self.rfile.read(length)))
+        self.send_response(200)
+        if "zstd" in self.headers.get("Accept-Encoding", ""):
+            # Locust cannot decode this without the optional zstandard package.
+            self.send_header("Content-Encoding", "zstd")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    do_GET = _answer
+    do_POST = _answer
+
+
+@pytest.fixture()
+def recorders() -> Iterator[list[tuple[list[tuple[str, dict[str, str], bytes]], str]]]:
+    servers = []
+    for _ in range(2):
+        seen: list[tuple[str, dict[str, str], bytes]] = []
+        handler = type("Handler", (_Recorder,), {"seen": seen})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append((server, seen))
+    try:
+        yield [(seen, f"http://127.0.0.1:{server.server_address[1]}") for server, seen in servers]
+    finally:
+        for server, _ in servers:
+            server.shutdown()
+            server.server_close()
+
+
+def _captured(index: int, method: str, url: str, **fields: Any) -> CapturedRequest:
+    return CapturedRequest(
+        index=index,
+        method=method,
+        url=url,
+        headers=fields.get("headers", {}),
+        query=fields.get("query", {}),
+        body=fields.get("body"),
+        mime_type=fields.get("mime_type"),
+        response=CapturedResponse(status=200, headers={}, body="ok", mime_type="text/plain"),
+        started_at=float(index),
+    )
+
+
+@pytest.mark.skipif(LOCUST is None, reason="locust executable not found")
+def test_query_origins_auth_and_json_go_out_as_recorded(
+    recorders: list[tuple[list[tuple[str, dict[str, str], bytes]], str]], tmp_path: Path
+) -> None:
+    (seen_a, host_a), (seen_b, host_b) = recorders
+    flow = Flow(
+        name="wire",
+        source="har",
+        requests=(
+            _captured(
+                0,
+                "GET",
+                "https://app.test/search?q=hello%20world&redirect_uri=https%3A%2F%2Fapp.test%2Fcb",
+                query={"q": "hello%20world", "redirect_uri": "https%3A%2F%2Fapp.test%2Fcb"},
+                headers={"Accept-Encoding": "gzip, deflate, br, zstd"},
+            ),
+            _captured(
+                1,
+                "POST",
+                "https://alice:recorded-pw@auth.test/login",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"user": "u", "password": "recorded-secret"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    locustfile = tmp_path / "locustfile.py"
+    script = write_locustfile(
+        flow,
+        engine.correlate(flow),
+        WorkloadProfile.fixed(threads=2, duration_seconds=4),
+        path=locustfile,
+    )
+    assert "recorded-pw" not in script.source
+    assert "recorded-secret" not in script.source
+    secret = 'pa"ss\\word'
+
+    proc = subprocess.run(
+        [str(LOCUST), "-f", str(locustfile), "--headless", "--host", host_a,
+         "--csv", str(tmp_path / "run"), "--only-summary"],
+        env={
+            **os.environ,
+            "PERFSAGE_ORIGIN_2": host_b,
+            "PERFSAGE_SECRET_URL_PASSWORD": "p@ss",
+            "PERFSAGE_SECRET_PASSWORD": secret,
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    with (tmp_path / "run_stats.csv").open(encoding="utf-8") as handle:
+        rows = {row["Name"]: row for row in csv.DictReader(handle)}
+    for name in ("GET /search", "POST /login"):
+        assert int(rows[name]["Request Count"]) > 0, name
+        assert int(rows[name]["Failure Count"]) == 0, name
+    assert seen_a and seen_b
+    assert {path for path, _, _ in seen_a} == {
+        "/search?q=hello%20world&redirect_uri=https%3A%2F%2Fapp.test%2Fcb"
+    }
+    assert all("zstd" not in headers.get("Accept-Encoding", "") for _, headers, _ in seen_a)
+    basic = "Basic " + b64encode(b"alice:p@ss").decode()
+    for path, headers, body in seen_b:
+        assert path == "/login"
+        assert headers["Authorization"] == basic
+        assert json.loads(body) == {"user": "u", "password": secret}

@@ -2,17 +2,23 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+import shutil
 import sys
+import tempfile
 import types
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus, urlsplit
 
 import pytest
 
 from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.correlator import engine
 from perfsage_jmeter_mcp.correlator.engine import Correlation, CorrelationReport, Extractor
+from perfsage_jmeter_mcp.generator.jmx import build_jmx
 from perfsage_jmeter_mcp.generator.locust import LocustScript, build_locustfile, write_locustfile
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
 from perfsage_jmeter_mcp.recorder import har
@@ -37,6 +43,7 @@ def _request(
     url: str,
     *,
     headers: dict[str, str] | None = None,
+    query: dict[str, str] | None = None,
     body: str | None = None,
     mime_type: str | None = None,
     status: int = 200,
@@ -48,7 +55,7 @@ def _request(
         method=method,
         url=url,
         headers=headers or {},
-        query={},
+        query=query or {},
         body=body,
         mime_type=mime_type,
         response=CapturedResponse(
@@ -128,6 +135,7 @@ def fake_locust(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setitem(sys.modules, "locust", locust)
     monkeypatch.setitem(sys.modules, "locust.exception", exception)
     monkeypatch.setitem(sys.modules, "gevent", gevent)
+    monkeypatch.setenv("PERFSAGE_SECRET_USER", "demo")
     monkeypatch.setenv("PERFSAGE_SECRET_PASS", "demo")
     yield
 
@@ -187,7 +195,7 @@ def test_correlation_extractors_follow_their_source_request() -> None:
     assert login_rules["session_id"]["path"] == ["session_id"]
     assert [rule["variable"] for rule in steps[2]["extract"]] == ["cart_id"]
     assert steps[2]["headers"]["Authorization"] == "Bearer ${token}"
-    assert steps[2]["params"] == [["session_id", "${session_id}"]]
+    assert steps[2]["query"] == "session_id=${session_id}"
 
 
 def test_expected_status_mirrors_the_jmx_assertion() -> None:
@@ -280,9 +288,9 @@ def test_recorded_secrets_become_required_environment_variables() -> None:
         "PERFSAGE_SECRET_PASSWD",
     } <= secrets
     steps = _constant(script.source, "STEPS")
-    assert steps[0]["params"] == [["api_key", "${PERFSAGE_SECRET_API_KEY}"], ["page", "2"]]
+    assert steps[0]["query"] == "api_key=${PERFSAGE_SECRET_API_KEY}&page=2"
     assert steps[2]["headers"]["Authorization"] == "${PERFSAGE_SECRET_AUTHORIZATION}"
-    assert steps[1]["form"] is True
+    assert steps[1]["body_kind"] == "form"
     assert all(item.description for item in script.required_env)
 
 
@@ -327,23 +335,75 @@ def test_request_without_a_host_is_rejected() -> None:
         )
 
 
-def test_other_origins_keep_absolute_urls() -> None:
+def _two_origin_script() -> LocustScript:
     flow = Flow(
         name="two-hosts",
         source="har",
         requests=(
             _request(0, "GET", "https://app.test/a"),
             _request(1, "GET", "https://auth.test/token"),
+            _request(2, "GET", "https://cdn.test:8443/c"),
+            _request(3, "GET", "https://auth.test/again"),
         ),
     )
-    steps = _constant(
-        build_locustfile(
-            flow, engine.correlate(flow), WorkloadProfile.fixed(threads=1, duration_seconds=5)
-        ).source,
-        "STEPS",
+    return build_locustfile(
+        flow, engine.correlate(flow), WorkloadProfile.fixed(threads=1, duration_seconds=5)
     )
 
-    assert [step["url"] for step in steps] == ["/a", "https://auth.test/token"]
+
+def test_every_other_origin_gets_its_own_environment_variable() -> None:
+    script = _two_origin_script()
+    steps = _constant(script.source, "STEPS")
+
+    assert [(step["origin"], step["url"]) for step in steps] == [
+        (None, "/a"),
+        ("PERFSAGE_ORIGIN_2", "/token"),
+        ("PERFSAGE_ORIGIN_3", "/c"),
+        ("PERFSAGE_ORIGIN_2", "/again"),
+    ]
+    assert _constant(script.source, "ORIGINS") == {
+        "PERFSAGE_ORIGIN_2": "https://auth.test",
+        "PERFSAGE_ORIGIN_3": "https://cdn.test:8443",
+    }
+    assert [(item.name, item.secret) for item in script.origin_env] == [
+        ("PERFSAGE_ORIGIN_2", False),
+        ("PERFSAGE_ORIGIN_3", False),
+    ]
+    assert "https://auth.test" in script.origin_env[0].description
+    assert script.required_env == ()
+
+
+def test_other_origins_default_to_the_recording_and_follow_their_variable(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _two_origin_script().source
+    user = _load(source)["FlowUser"]()
+    user.client = _FakeClient([_FakeResponse(200, "", {})] * 4)
+    user.on_start()
+    user.flow()
+    assert [call["url"] for call in user.client.calls] == [
+        "/a",
+        "https://auth.test/token",
+        "https://cdn.test:8443/c",
+        "https://auth.test/again",
+    ]
+
+    monkeypatch.setenv("PERFSAGE_ORIGIN_2", "http://localhost:9002/")
+    user = _load(source)["FlowUser"]()
+    user.client = _FakeClient([_FakeResponse(200, "", {})] * 4)
+    user.on_start()
+    user.flow()
+    assert user.client.calls[1]["url"] == "http://localhost:9002/token"
+    assert user.client.calls[3]["url"] == "http://localhost:9002/again"
+
+
+def test_an_origin_variable_that_is_not_an_origin_fails_loudly(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERFSAGE_ORIGIN_3", "cdn.internal/path")
+
+    with pytest.raises(RuntimeError, match=r"PERFSAGE_ORIGIN_3.*cdn\.internal/path"):
+        _load(_two_origin_script().source)
 
 
 def test_untrusted_names_cannot_inject_code() -> None:
@@ -434,7 +494,8 @@ def test_generated_user_replays_the_flow_with_extracted_values(
     calls = user.client.calls
     assert json.loads(calls[1]["data"])["csrf_token"] == "live-csrf-1"
     assert calls[2]["headers"]["Authorization"] == "Bearer eyJlive.tok.en"
-    assert calls[2]["params"] == [("session_id", "sess-live-42")]
+    assert calls[2]["url"] == "/api/cart?session_id=sess-live-42"
+    assert "params" not in calls[2]
     assert calls[3]["url"] == "/api/cart/c-777/checkout"
     assert json.loads(calls[3]["data"]) == {"cart_id": "c-777"}
     assert calls[3]["name"] == "POST /api/cart/{cart_id}/checkout"
@@ -615,4 +676,663 @@ def test_write_locustfile_writes_the_source(tmp_path: Path) -> None:
     )
 
     assert path.read_text(encoding="utf-8") == script.source
-    assert script.required_env[0].name == "PERFSAGE_SECRET_PASS"
+    assert [item.name for item in script.required_env] == [
+        "PERFSAGE_SECRET_USER",
+        "PERFSAGE_SECRET_PASS",
+    ]
+
+
+_FIXED = WorkloadProfile.fixed(threads=1, duration_seconds=5)
+
+
+def _build(
+    flow: Flow,
+    report: CorrelationReport | None = None,
+    profile: WorkloadProfile | None = None,
+) -> LocustScript:
+    return build_locustfile(flow, report or engine.correlate(flow), profile or _FIXED)
+
+
+def _report(*sources: tuple[int, Extractor]) -> CorrelationReport:
+    return CorrelationReport(
+        correlations=tuple(
+            Correlation(
+                variable=extractor.variable,
+                value="v",
+                source_index=index,
+                target_indexes=(index + 1,),
+                extractor=extractor,
+                confidence=0.9,
+                kind="opaque",
+                locations=("body",),
+            )
+            for index, extractor in sources
+        ),
+        suggestions=(),
+        cookie_managed=(),
+    )
+
+
+def _run(
+    source: str, monkeypatch: pytest.MonkeyPatch, env: dict[str, str], *, responses: int
+) -> _FakeClient:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    user = _load(source)["FlowUser"]()
+    user.client = _FakeClient([_FakeResponse(200, "", {}) for _ in range(responses)])
+    user.on_start()
+    user.flow()
+    client: _FakeClient = user.client
+    return client
+
+
+def _assert_every_secret_is_required(script: LocustScript) -> None:
+    used = set(re.findall(r"PERFSAGE_SECRET_[A-Z0-9_]+", script.source))
+    assert used == {item.name for item in script.required_env if item.secret}
+
+
+@pytest.fixture()
+def sandbox() -> Iterator[Path]:
+    """A /tmp directory whose path has no dots, so it fits in a JSON path key."""
+    path = Path(tempfile.mkdtemp(prefix="lp", dir="/tmp"))
+    yield path
+    shutil.rmtree(path)
+
+
+# --- Critical 1: untrusted text can never become code ------------------------
+
+_PAYLOAD = "+getattr(__import__('os'),'system')('touch /tmp/lp/PWNED')+"
+_FORBIDDEN = frozenset({"__import__", "getattr", "system", "eval", "exec", "popen"})
+_CONSTANTS = (
+    "FLOW_NAME",
+    "HOST",
+    "LOAD",
+    "STAGES",
+    "THINK_TIME_SECONDS",
+    "ITERATIONS",
+    "ORIGINS",
+    "INPUTS",
+    "INPUT_HELP",
+    "DEFAULTS",
+    "STEPS",
+)
+
+
+def _program_names(source: str) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.alias)):
+            names.add(node.name)
+    return names
+
+
+def _assert_inert(source: str) -> None:
+    """The file is the template's program; untrusted text only appears inside literals."""
+    compile(source, "locustfile.py", "exec")
+    benign = _login_script().source
+    tree, benign_tree = ast.parse(source), ast.parse(benign)
+    names = _program_names(source)
+    assert not names & _FORBIDDEN
+    assert names <= _program_names(benign)
+    assert [type(node).__name__ for node in tree.body] == [
+        type(node).__name__ for node in benign_tree.body
+    ]
+    assert ast.get_docstring(tree) == ast.get_docstring(benign_tree)
+    for constant in _CONSTANTS:
+        _constant(source, constant)
+
+
+def _reviewer_flow(payload_key: str) -> Flow:
+    value = "a8f3c9d2e7b14f60aa11"
+    return har.parse_har(
+        {
+            "log": {
+                "entries": [
+                    {
+                        "startedDateTime": "2026-12-22T10:00:00Z",
+                        "request": {"method": "GET", "url": "https://app.test/login"},
+                        "response": {
+                            "status": 200,
+                            "content": {
+                                "mimeType": "application/json",
+                                "text": json.dumps({payload_key: value}),
+                            },
+                        },
+                    },
+                    {
+                        "startedDateTime": "2026-12-22T10:00:01Z",
+                        "request": {
+                            "method": "POST",
+                            "url": "https://app.test/next",
+                            "headers": [{"name": "Content-Type", "value": "application/json"}],
+                            "postData": {
+                                "mimeType": "application/json",
+                                "text": json.dumps({"ref": value, "note": "${x'__DEFAULTS__}"}),
+                            },
+                        },
+                        "response": {"status": 200, "content": {"text": "{}"}},
+                    },
+                ]
+            }
+        },
+        name="reviewer",
+    )
+
+
+def test_reviewer_reproduction_exact_strings_stay_literals() -> None:
+    flow = _reviewer_flow(_PAYLOAD)
+    report = engine.correlate(flow)
+    assert [item.variable for item in report.correlations] == [_PAYLOAD]
+
+    source = _build(engine.apply(flow, report), report).source
+
+    _assert_inert(source)
+    assert _PAYLOAD in _constant(source, "DEFAULTS")
+    assert _constant(source, "INPUTS") == {"x'__DEFAULTS__": "PERFSAGE_VAR_X_DEFAULTS"}
+
+
+def test_reviewer_reproduction_does_not_execute_at_import(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch, sandbox: Path
+) -> None:
+    key = _PAYLOAD.replace("/tmp/lp/PWNED", f"{sandbox}/PWNED")
+    flow = _reviewer_flow(key)
+    report = engine.correlate(flow)
+    script = _build(engine.apply(flow, report), report)
+
+    _assert_inert(script.source)
+    _run(script.source, monkeypatch, {"PERFSAGE_VAR_X_DEFAULTS": "v"}, responses=2)
+    assert not (sandbox / "PWNED").exists()
+
+
+def test_reviewer_reproduction_url_userinfo_marker(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch, sandbox: Path
+) -> None:
+    key = _PAYLOAD.replace("/tmp/lp/PWNED", f"{sandbox}/PWNED")
+    flow = Flow(
+        name="userinfo",
+        source="har",
+        requests=(
+            _request(0, "GET", "https://x'__DEFAULTS__@app.test/a"),
+            _request(1, "GET", "https://app.test/b"),
+        ),
+    )
+    script = _build(flow, _report((0, Extractor(kind="regex", variable=key, expression="id"))))
+
+    _assert_inert(script.source)
+    assert _constant(script.source, "HOST") == "https://app.test"
+    client = _run(script.source, monkeypatch, {}, responses=2)
+    assert client.calls[0]["auth"] == ("x'__DEFAULTS__", "")
+    assert not (sandbox / "PWNED").exists()
+
+
+_HOSTILE = (
+    _PAYLOAD,
+    "x'__DEFAULTS__",
+    'q"__STEPS__"""\n__LOAD__\\',
+    "__INPUTS__'\"__HOST____ORIGINS__}{",
+)
+
+
+@pytest.mark.parametrize("text", _HOSTILE)
+def test_hostile_text_in_every_field_stays_inside_literals(
+    text: str, fake_locust: None, monkeypatch: pytest.MonkeyPatch, sandbox: Path
+) -> None:
+    text = text.replace("/tmp/lp/PWNED", f"{sandbox}/PWNED")
+    host_text = re.sub(r"[/?#@:\s\\]", "", text)
+    flow = Flow(
+        name=text,
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                f"https://x'__DEFAULTS__:{quote_plus(text)}@app.test/p/{text}",
+                headers={f"X-{text}": text, "Authorization": text, "Accept-Encoding": text},
+                query={text: text, "password": text},
+                body=json.dumps({text: text, "password": text, "tokens": [text]}),
+                mime_type="application/json",
+            ),
+            _request(
+                1,
+                "POST",
+                "https://auth.test/f",
+                body=f"{quote_plus(text)}={quote_plus(text)}&pin={quote_plus(text)}",
+                mime_type="application/x-www-form-urlencoded",
+            ),
+            _request(
+                2,
+                "POST",
+                f"https://{host_text}.test/x/${{{text}}}",
+                body=f"<a><password>{text}</password><b>{text}</b></a>",
+                mime_type="text/xml",
+            ),
+            _request(
+                3,
+                "PUT",
+                "https://app.test/raw",
+                body=f"${{y'__DEFAULTS__}} {text}",
+                mime_type="text/plain",
+            ),
+        ),
+    )
+    report = _report(
+        (0, Extractor(kind="regex", variable=text, expression=re.escape(text), default_value=text)),
+        (
+            1,
+            Extractor(
+                kind="boundary",
+                variable=text + "_b",
+                expression="",
+                left_boundary=text,
+                right_boundary=text,
+                default_value=text,
+            ),
+        ),
+    )
+
+    script = _build(flow, report)
+
+    _assert_inert(script.source)
+    assert _constant(script.source, "FLOW_NAME") == text
+    _assert_every_secret_is_required(script)
+    env = {item.name: text for item in script.required_env}
+    _run(script.source, monkeypatch, env, responses=4)
+    assert not (sandbox / "PWNED").exists()
+
+
+def test_load_description_is_a_literal_constant() -> None:
+    source = _login_script(WorkloadProfile.ramp(threads=10, ramp_up_seconds=4, duration_seconds=60))
+    assert _constant(source.source, "LOAD") == "ramp, 10 users, ramp-up 4 s, 60 s in total"
+
+
+# --- Important 2: no recorded secret reaches the file ------------------------
+
+
+def test_a_value_equal_to_a_secret_is_scrubbed_everywhere() -> None:
+    flow = Flow(
+        name="copies",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/signup",
+                body=json.dumps({"confirm": "hunter22", "password": "hunter22", "note": "n"}),
+                mime_type="application/json",
+            ),
+            _request(1, "GET", "https://app.test/check?pw=hunter22", query={"pw": "hunter22"}),
+            _request(2, "GET", "https://app.test/echo", headers={"X-Echo": "hunter22"}),
+            _request(
+                3,
+                "POST",
+                "https://app.test/p",
+                body=json.dumps({"password": "x", "confirm": "x"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+    steps = _constant(script.source, "STEPS")
+
+    assert "hunter22" not in script.source
+    assert steps[0]["body"] == {
+        "confirm": "${PERFSAGE_SECRET_CONFIRM}",
+        "password": "${PERFSAGE_SECRET_PASSWORD}",
+        "note": "n",
+    }
+    assert steps[1]["query"] == "pw=${PERFSAGE_SECRET_PW}"
+    assert steps[2]["headers"]["X-Echo"] == "${PERFSAGE_SECRET_X_ECHO}"
+    assert steps[3]["body"] == {
+        "password": "${PERFSAGE_SECRET_PASSWORD_2}",
+        "confirm": "${PERFSAGE_SECRET_CONFIRM_2}",
+    }
+    help_text = {item.name: item.description for item in script.required_env}
+    assert help_text["PERFSAGE_SECRET_CONFIRM"] == (
+        '"confirm" in the body of POST /signup '
+        "(recorded with the same value as PERFSAGE_SECRET_PASSWORD)"
+    )
+    _assert_every_secret_is_required(script)
+
+
+def test_list_items_under_sensitive_keys_are_scrubbed() -> None:
+    flow = Flow(
+        name="lists",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/a",
+                body=json.dumps(
+                    {"tokens": ["tok-aaaa-1111", "tok-bbbb-2222"], "ids": ["id-1"]}
+                ),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "tok-aaaa-1111" not in script.source
+    assert "tok-bbbb-2222" not in script.source
+    assert _constant(script.source, "STEPS")[0]["body"]["ids"] == ["id-1"]
+    assert len([item for item in script.required_env if item.secret]) == 2
+    _assert_every_secret_is_required(script)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "passphrase",
+        "secret",
+        "api_key",
+        "apikey",
+        "access_key",
+        "accessKey",
+        "private_key",
+        "client_secret",
+        "session",
+        "cookie",
+        "authorization",
+        "otp",
+        "pin",
+        "ssn",
+        "credit_card",
+        "creditCardNumber",
+        "card_number",
+        "cvv",
+        "cvc",
+        "refresh_token",
+        "x-auth-token",
+    ],
+)
+def test_sensitive_names_are_recognised(name: str) -> None:
+    flow = Flow(
+        name="names",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/a",
+                body=json.dumps({name: "recorded-v4lue"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "recorded-v4lue" not in script.source
+    _assert_every_secret_is_required(script)
+
+
+def test_xml_and_soap_secrets_are_scrubbed_and_escaped_when_rendered(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = (
+        '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+        "<Login><username>bob</username><wsse:Password>S3cr3t!pw</wsse:Password>"
+        '<Auth token="abc123xyz789"/></Login></soap:Body></soap:Envelope>'
+    )
+    flow = Flow(
+        name="soap",
+        source="har",
+        requests=(_request(0, "POST", "https://app.test/ws", body=body, mime_type="text/xml"),),
+    )
+    script = _build(flow)
+
+    assert "S3cr3t!pw" not in script.source
+    assert "abc123xyz789" not in script.source
+    assert "<username>bob</username>" in _constant(script.source, "STEPS")[0]["body"]
+    _assert_every_secret_is_required(script)
+    client = _run(
+        script.source,
+        monkeypatch,
+        {"PERFSAGE_SECRET_PASSWORD": "a<b&c", "PERFSAGE_SECRET_TOKEN": 'q"t'},
+        responses=1,
+    )
+    assert b"<wsse:Password>a&lt;b&amp;c</wsse:Password>" in client.calls[0]["data"]
+    assert b'<Auth token="q&quot;t"/>' in client.calls[0]["data"]
+
+
+def test_multipart_password_fields_are_scrubbed(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = (
+        "--XyZ\r\n"
+        'Content-Disposition: form-data; name="username"\r\n\r\n'
+        "bob\r\n"
+        "--XyZ\r\n"
+        'Content-Disposition: form-data; name="password"\r\n\r\n'
+        "MultiP4ss!\r\n"
+        "--XyZ--\r\n"
+    )
+    flow = Flow(
+        name="multipart",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/upload",
+                headers={"Content-Type": "multipart/form-data; boundary=XyZ"},
+                body=body,
+                mime_type="multipart/form-data; boundary=XyZ",
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "MultiP4ss!" not in script.source
+    _assert_every_secret_is_required(script)
+    client = _run(script.source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": "live"}, responses=1)
+    assert client.calls[0]["data"] == body.replace("MultiP4ss!", "live").encode()
+
+
+def test_url_userinfo_becomes_basic_auth_from_the_environment(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow = Flow(
+        name="userinfo",
+        source="har",
+        requests=(
+            _request(0, "GET", "https://alice:S3cretPw@app.test/a"),
+            _request(1, "GET", "https://bob:pw2%40secret@auth.test/t"),
+            _request(2, "GET", "https://app.test/b"),
+        ),
+    )
+    script = _build(flow)
+
+    assert "S3cretPw" not in script.source
+    assert "pw2" not in script.source
+    assert _constant(script.source, "HOST") == "https://app.test"
+    assert _constant(script.source, "ORIGINS") == {"PERFSAGE_ORIGIN_2": "https://auth.test"}
+    steps = _constant(script.source, "STEPS")
+    assert steps[0]["auth"] == ["alice", "${PERFSAGE_SECRET_URL_PASSWORD}"]
+    assert steps[1]["auth"] == ["bob", "${PERFSAGE_SECRET_URL_PASSWORD_2}"]
+    assert steps[2]["auth"] is None
+    _assert_every_secret_is_required(script)
+    client = _run(
+        script.source,
+        monkeypatch,
+        {"PERFSAGE_SECRET_URL_PASSWORD": "live-1", "PERFSAGE_SECRET_URL_PASSWORD_2": "p@2"},
+        responses=3,
+    )
+    assert [call["auth"] for call in client.calls] == [("alice", "live-1"), ("bob", "p@2"), None]
+
+
+# --- Important 3: query strings go out exactly as the JMX sends them --------
+
+
+def _jmx_queries(xml: str) -> list[str]:
+    queries: list[str] = []
+    for sampler in ET.fromstring(xml).iter("HTTPSamplerProxy"):
+        path = sampler.findtext("stringProp[@name='HTTPSampler.path']") or ""
+        if "?" in path:
+            queries.append(path.partition("?")[2])
+            continue
+        pairs = []
+        for arg in sampler.iter("elementProp"):
+            if arg.get("elementType") != "HTTPArgument" or not arg.get("name"):
+                continue
+            assert arg.findtext("boolProp[@name='HTTPArgument.always_encode']") == "false"
+            value = arg.findtext("stringProp[@name='Argument.value']") or ""
+            pairs.append(f"{arg.get('name')}={value}")
+        queries.append("&".join(pairs))
+    return queries
+
+
+def test_query_values_are_sent_exactly_as_the_jmx_sends_them(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow = Flow(
+        name="query",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "GET",
+                "https://app.test/search?q=hello%20world&redirect_uri=https%3A%2F%2Fapp.test%2Fcb&e=",
+                query={
+                    "q": "hello%20world",
+                    "redirect_uri": "https%3A%2F%2Fapp.test%2Fcb",
+                    "e": "",
+                },
+            ),
+            _request(
+                1,
+                "POST",
+                "https://app.test/form?tag=a%2Bb",
+                query={"tag": "a%2Bb"},
+                body="x=1",
+                mime_type="application/x-www-form-urlencoded",
+            ),
+            _request(2, "GET", "https://app.test/plain?name=J%C3%BCrgen"),
+        ),
+    )
+    report = engine.correlate(flow)
+    script = _build(flow, report)
+    client = _run(script.source, monkeypatch, {}, responses=3)
+
+    assert client.calls[0]["url"] == (
+        "/search?q=hello%20world&redirect_uri=https%3A%2F%2Fapp.test%2Fcb&e="
+    )
+    assert all("params" not in call for call in client.calls)
+    assert [urlsplit(call["url"]).query for call in client.calls] == _jmx_queries(
+        build_jmx(flow, report, _FIXED)
+    )
+
+
+def test_query_secrets_are_encoded_once(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow = Flow(
+        name="query-secret",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "GET",
+                "https://app.test/a?api_key=k%2F123456789",
+                query={"api_key": "k%2F123456789"},
+            ),
+        ),
+    )
+    script = _build(flow)
+
+    assert "123456789" not in script.source
+    client = _run(script.source, monkeypatch, {"PERFSAGE_SECRET_API_KEY": "k/live"}, responses=1)
+    assert client.calls[0]["url"] == "/a?api_key=k%2Flive"
+
+
+# --- Minor 6: stress and burst run until the last stage, like the JMX --------
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        WorkloadProfile.stress(threads=10, ramp_up_seconds=5, duration_seconds=30, loops=3),
+        WorkloadProfile.burst(
+            threads=2,
+            duration_seconds=30,
+            burst_threads=6,
+            burst_duration_seconds=10,
+            loops=3,
+        ),
+    ],
+)
+def test_stress_and_burst_ignore_loops_like_the_jmx(profile: WorkloadProfile) -> None:
+    assert _constant(_login_script(profile).source, "ITERATIONS") == -1
+
+
+# --- Minor 7: JSON bodies stay valid whatever the values contain ------------
+
+
+def test_json_bodies_stay_valid_with_quotes_and_backslashes(
+    fake_locust: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow = Flow(
+        name="json",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "POST",
+                "https://app.test/login",
+                body=json.dumps({"user": "a", "password": "old"}),
+                mime_type="application/json",
+            ),
+        ),
+    )
+    secret = 'pa"ss\\word\n'
+    client = _run(
+        _build(flow).source, monkeypatch, {"PERFSAGE_SECRET_PASSWORD": secret}, responses=1
+    )
+
+    assert json.loads(client.calls[0]["data"]) == {"user": "a", "password": secret}
+
+
+def test_extracted_values_with_quotes_keep_json_bodies_valid(fake_locust: None) -> None:
+    user = _load(_login_script().source)["FlowUser"]()
+    user.client = _FakeClient(
+        [
+            _FakeResponse(200, '<input type="hidden" name="csrf_token" value="li\\ve">', {}),
+            _FakeResponse(200, json.dumps({"token": "t", "session_id": "s"}), {}),
+            _FakeResponse(200, json.dumps({"cart_id": "c"}), {}),
+            _FakeResponse(201, "{}", {}),
+        ]
+    )
+    user.on_start()
+    user.flow()
+
+    assert json.loads(user.client.calls[1]["data"])["csrf_token"] == "li\\ve"
+
+
+# --- Minor 10: Locust must be able to decode what it asks for ---------------
+
+
+def test_accept_encoding_drops_codecs_locust_cannot_decode() -> None:
+    flow = Flow(
+        name="encodings",
+        source="har",
+        requests=(
+            _request(
+                0,
+                "GET",
+                "https://app.test/a",
+                headers={"Accept-Encoding": "gzip, deflate, br, zstd"},
+            ),
+            _request(1, "GET", "https://app.test/b", headers={"accept-encoding": "br, zstd"}),
+            _request(
+                2, "GET", "https://app.test/c", headers={"Accept-Encoding": "gzip;q=1.0, br;q=0.9"}
+            ),
+        ),
+    )
+    steps = _constant(_build(flow).source, "STEPS")
+
+    assert steps[0]["headers"] == {"Accept-Encoding": "gzip, deflate"}
+    assert steps[1]["headers"] == {}
+    assert steps[2]["headers"] == {"Accept-Encoding": "gzip;q=1.0"}

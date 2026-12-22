@@ -2,30 +2,48 @@
 
 The generated locustfile keeps the JMX sampler names, replays the correlation
 extractors, carries the workload as a ``LoadTestShape`` and never contains a
-recorded secret: credentials become required environment variables.
+recorded secret: credentials become required environment variables. Every
+recorded value is written as a Python literal, so untrusted text cannot become
+code.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import pprint
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, unquote_plus, urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.correlator.engine import CorrelationReport, Extractor
+from perfsage_jmeter_mcp.generator.elements import request_query
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
 from perfsage_jmeter_mcp.recorder.models import CapturedRequest, Flow
 
 _TOKEN = re.compile(r"\$\{([^}]+)\}")
+_TOKEN_SPAN = re.compile(r"(\$\{[^}]+\})")
 _JWT = re.compile(r"ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _JSON_STEP = re.compile(r"\.([^.\[\]]+)|\[(\d+)\]")
 _WORD = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+_XML_ELEMENT = re.compile(r"(<((?:[\w.-]+:)?([\w.-]+))(?:\s[^<>]*)?>)([^<]*)(</\2\s*>)")
+_XML_ATTRIBUTE = re.compile(r"(\s((?:[\w.-]+:)?([\w.-]+))\s*=\s*)([\"'])([^<>]*?)\4")
+_MULTIPART_FIELD = re.compile(
+    r'(Content-Disposition:[^\r\n]*?\bname="([^"]*)"([^\r\n]*)\r?\n(?:[^\r\n]+\r?\n)*\r?\n)'
+    r"(.*?)(?=\r?\n--)",
+    re.IGNORECASE | re.DOTALL,
+)
 _DROPPED_HEADERS = frozenset({"content-length", "host", "connection", "cookie"})
+# requests decodes these only with optional packages (brotli, zstandard) that
+# Locust does not install, so asking for them breaks the response body.
+_UNDECODABLE_ENCODINGS = frozenset({"br", "zstd"})
+# A recorded secret this long is also replaced where it appears inside other text.
+_MIN_EMBEDDED_SECRET = 8
 # A name made of any of these words carries a credential.
 _SENSITIVE_WORDS = frozenset(
     {
@@ -33,13 +51,17 @@ _SENSITIVE_WORDS = frozenset(
         "auth",
         "authorization",
         "bearer",
+        "cookie",
         "credential",
         "credentials",
+        "cvc",
+        "cvv",
         "jwt",
         "key",
         "otp",
         "pass",
         "passcode",
+        "passphrase",
         "passwd",
         "password",
         "pin",
@@ -49,8 +71,21 @@ _SENSITIVE_WORDS = frozenset(
         "sessionid",
         "sig",
         "signature",
+        "ssn",
         "token",
     }
+)
+# Compact (lower-case, alphanumeric) fragments that mark a credential anywhere in a name.
+_SENSITIVE_FRAGMENTS = (
+    "apikey",
+    "password",
+    "passphrase",
+    "secret",
+    "token",
+    "accesskey",
+    "privatekey",
+    "creditcard",
+    "cardnumber",
 )
 # What may remain around correlation tokens in a value that is not a secret.
 _SCHEME_PREFIXES = frozenset({"", "Bearer", "Token", "JWT"})
@@ -72,6 +107,8 @@ class EnvInput:
 class LocustScript:
     source: str
     required_env: tuple[EnvInput, ...]
+    host: str
+    origin_env: tuple[EnvInput, ...]
 
 
 def _env_suffix(name: str) -> str:
@@ -83,7 +120,7 @@ def _is_sensitive_name(name: str) -> bool:
     words = {word.lower() for word in _WORD.findall(name)}
     compact = re.sub(r"[^a-z0-9]", "", name.lower())
     return bool(words & _SENSITIVE_WORDS) or any(
-        marker in compact for marker in ("apikey", "password", "secret", "token")
+        fragment in compact for fragment in _SENSITIVE_FRAGMENTS
     )
 
 
@@ -99,33 +136,75 @@ class _Secrets:
 
     def __init__(self) -> None:
         self._by_value: dict[str, str] = {}
+        self._copies: dict[tuple[str, str], str] = {}
         self.inputs: dict[str, EnvInput] = {}
+        self.copying = False
+
+    def _allocate(self, name: str, description: str) -> str:
+        base = f"PERFSAGE_SECRET_{_env_suffix(name)}"
+        env = base
+        counter = 2
+        while env in self.inputs:
+            env = f"{base}_{counter}"
+            counter += 1
+        self.inputs[env] = EnvInput(name=env, description=description, secret=True)
+        return env
 
     def token(self, value: str, *, name: str, where: str) -> str:
         env = self._by_value.get(value)
         if env is None:
-            base = f"PERFSAGE_SECRET_{_env_suffix(name)}"
-            env = base
-            counter = 2
-            while env in self.inputs:
-                env = f"{base}_{counter}"
-                counter += 1
+            env = self._allocate(name, where)
             self._by_value[value] = env
-            self.inputs[env] = EnvInput(name=env, description=where, secret=True)
         return "${" + env + "}"
 
-    def named(self, name: str, value: str, *, where: str) -> str:
-        if value and _is_sensitive_name(name) and not _is_templated(value):
-            return self.token(value, name=name, where=where)
-        return self.scrub_jwts(value, where=where)
+    def match(
+        self, name: str, value: str, *, where: str, sensitive: bool = False
+    ) -> str | None:
+        """Token for a whole value that is a credential, or equals one seen before.
 
-    def scrub_jwts(self, text: str, *, where: str) -> str:
-        return _JWT.sub(lambda match: self.token(match.group(0), name="jwt", where=where), text)
+        A copy under another name gets its own variable, so changing the secret
+        does not silently change, say, a username that happened to match it.
+        """
+        if not value or _is_templated(value):
+            return None
+        if sensitive or _is_sensitive_name(name):
+            return self.token(value, name=name, where=where)
+        original = self._by_value.get(value)
+        if original is None or not self.copying:
+            return None
+        key = (value, _env_suffix(name))
+        env = self._copies.get(key)
+        if env is None:
+            env = self._allocate(name, f"{where} (recorded with the same value as {original})")
+            self._copies[key] = env
+        return "${" + env + "}"
+
+    def field(self, name: str, value: str, *, where: str, sensitive: bool = False) -> str:
+        token = self.match(name, value, where=where, sensitive=sensitive)
+        return token if token is not None else self.text(value, where=where)
+
+    def text(self, text: str, *, where: str) -> str:
+        """Replace known secrets and JWTs inside free text, leaving ${...} tokens alone."""
+        embedded = sorted(
+            (value for value in self._by_value if len(value) >= _MIN_EMBEDDED_SECRET),
+            key=len,
+            reverse=True,
+        )
+        known = re.compile("|".join(map(re.escape, embedded))) if embedded else None
+        pieces = _TOKEN_SPAN.split(text)
+        for index in range(0, len(pieces), 2):
+            piece = pieces[index]
+            if known is not None:
+                piece = known.sub(lambda hit: "${" + self._by_value[hit.group(0)] + "}", piece)
+            pieces[index] = _JWT.sub(
+                lambda hit: self.token(hit.group(0), name="jwt", where=where), piece
+            )
+        return "".join(pieces)
 
 
 def _origin(url: str) -> str:
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 def _require_host(request: CapturedRequest) -> None:
@@ -210,12 +289,6 @@ def _extract_rule(extractor: Extractor) -> dict[str, Any]:
     return rule
 
 
-def _query_pairs(request: CapturedRequest) -> list[tuple[str, str]]:
-    if request.query:
-        return list(request.query.items())
-    return parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
-
-
 def _content_type(request: CapturedRequest, headers: dict[str, str]) -> str:
     for name, value in headers.items():
         if name.lower() == "content-type":
@@ -223,19 +296,40 @@ def _content_type(request: CapturedRequest, headers: dict[str, str]) -> str:
     return (request.mime_type or "").lower()
 
 
-def _scrub_json(node: Any, secrets: _Secrets, where: str) -> Any:
+def _scrub_json(
+    node: Any,
+    secrets: _Secrets,
+    where: str,
+    numbers: list[str],
+    *,
+    key: str = "",
+    sensitive: bool = False,
+) -> Any:
+    """Scrub a parsed JSON body; everything under a sensitive key is a secret."""
     if isinstance(node, dict):
-        scrubbed: dict[str, Any] = {}
-        for key, child in node.items():
-            if isinstance(child, str):
-                scrubbed[key] = secrets.named(str(key), child, where=f'"{key}" in {where}')
-            else:
-                scrubbed[key] = _scrub_json(child, secrets, where)
-        return scrubbed
+        return {
+            name: _scrub_json(
+                child,
+                secrets,
+                where,
+                numbers,
+                key=str(name),
+                sensitive=sensitive or _is_sensitive_name(str(name)),
+            )
+            for name, child in node.items()
+        }
     if isinstance(node, list):
-        return [_scrub_json(child, secrets, where) for child in node]
+        return [
+            _scrub_json(child, secrets, where, numbers, key=key, sensitive=sensitive)
+            for child in node
+        ]
+    described = f'"{key}" in {where}' if key else where
     if isinstance(node, str):
-        return secrets.scrub_jwts(node, where=where)
+        return secrets.field(key, node, where=described, sensitive=sensitive)
+    if sensitive and isinstance(node, (int, float)) and not isinstance(node, bool):
+        token = secrets.token(json.dumps(node), name=key, where=described)
+        numbers.append(token[2:-1])
+        return token
     return node
 
 
@@ -244,72 +338,148 @@ def _scrub_form(body: str, secrets: _Secrets, where: str) -> str:
     for piece in body.split("&"):
         raw_name, sep, raw_value = piece.partition("=")
         name = unquote_plus(raw_name)
-        if sep and raw_value and _is_sensitive_name(name) and not _is_templated(raw_value):
-            raw_value = secrets.token(
-                unquote_plus(raw_value), name=name, where=f'"{name}" in {where}'
-            )
-        else:
-            raw_value = secrets.scrub_jwts(raw_value, where=where)
-        pieces.append(f"{raw_name}{sep}{raw_value}")
+        token = None
+        if sep:
+            token = secrets.match(name, unquote_plus(raw_value), where=f'"{name}" in {where}')
+        value = token if token is not None else secrets.text(raw_value, where=where)
+        pieces.append(f"{raw_name}{sep}{value}")
     return "&".join(pieces)
+
+
+def _scrub_xml(body: str, secrets: _Secrets, where: str) -> str:
+    def element(hit: re.Match[str]) -> str:
+        token = secrets.match(
+            hit.group(3), html.unescape(hit.group(4)), where=f"<{hit.group(2)}> in {where}"
+        )
+        text = token if token is not None else hit.group(4)
+        return f"{hit.group(1)}{text}{hit.group(5)}"
+
+    def attribute(hit: re.Match[str]) -> str:
+        token = secrets.match(
+            hit.group(3),
+            html.unescape(hit.group(5)),
+            where=f'attribute "{hit.group(2)}" in {where}',
+        )
+        value = token if token is not None else hit.group(5)
+        return f"{hit.group(1)}{hit.group(4)}{value}{hit.group(4)}"
+
+    return secrets.text(
+        _XML_ATTRIBUTE.sub(attribute, _XML_ELEMENT.sub(element, body)), where=where
+    )
+
+
+def _scrub_multipart(body: str, secrets: _Secrets, where: str) -> str:
+    def part(hit: re.Match[str]) -> str:
+        if "filename=" in hit.group(3).lower():
+            return hit.group(0)
+        token = secrets.match(hit.group(2), hit.group(4), where=f'"{hit.group(2)}" in {where}')
+        return f"{hit.group(1)}{token if token is not None else hit.group(4)}"
+
+    return secrets.text(_MULTIPART_FIELD.sub(part, body), where=where)
 
 
 def _scrub_body(
     body: str, content_type: str, secrets: _Secrets, where: str
-) -> tuple[str, bool]:
-    """Return the body with secrets replaced, and whether it is form-encoded."""
+) -> tuple[Any, str, list[str]]:
+    """Return the scrubbed body, how its inputs are rendered, and its numeric inputs."""
+    where = f"the body of {where}"
     if "x-www-form-urlencoded" in content_type:
-        return _scrub_form(body, secrets, f"the body of {where}"), True
+        return _scrub_form(body, secrets, where), "form", []
+    if "multipart/form-data" in content_type:
+        return _scrub_multipart(body, secrets, where), "raw", []
     if "json" in content_type:
         try:
             parsed = json.loads(body)
         except json.JSONDecodeError:
-            return secrets.scrub_jwts(body, where=f"the body of {where}"), False
-        scrubbed = _scrub_json(parsed, secrets, f"the body of {where}")
-        if scrubbed == parsed:
-            return body, False
-        return json.dumps(scrubbed, separators=(",", ":"), ensure_ascii=False), False
-    return secrets.scrub_jwts(body, where=f"the body of {where}"), False
+            return secrets.text(body, where=where), "raw", []
+        numbers: list[str] = []
+        scrubbed = _scrub_json(parsed, secrets, where, numbers)
+        if scrubbed == parsed and not _TOKEN.search(body):
+            return body, "raw", []
+        return scrubbed, "json", numbers
+    if "xml" in content_type or body.lstrip().startswith("<"):
+        return _scrub_xml(body, secrets, where), "xml", []
+    return secrets.text(body, where=where), "raw", []
+
+
+def _decodable_encodings(value: str) -> str:
+    kept = [
+        item.strip()
+        for item in value.split(",")
+        if item.strip() and item.split(";")[0].strip().lower() not in _UNDECODABLE_ENCODINGS
+    ]
+    return ", ".join(kept)
 
 
 def _step(
     request: CapturedRequest,
     extractors: list[Extractor],
     *,
-    host: str,
+    origins: dict[str, str | None],
     secrets: _Secrets,
 ) -> dict[str, Any]:
     where = request.name
     parts = urlsplit(request.url)
-    path = parts.path or "/"
-    url = path if _origin(request.url) == host else f"{_origin(request.url)}{path}"
     headers: dict[str, str] = {}
     for name, value in request.headers.items():
-        if name.startswith(":") or name.lower() in _DROPPED_HEADERS:
+        lowered = name.lower()
+        if name.startswith(":") or lowered in _DROPPED_HEADERS:
             continue
-        headers[name] = secrets.named(name, value, where=f"the {name} header of {where}")
-    params = [
-        [name, secrets.named(name, value, where=f'query "{name}" of {where}')]
-        for name, value in _query_pairs(request)
-    ]
-    body: str | None = None
-    form = False
+        if lowered == "accept-encoding":
+            value = _decodable_encodings(value)
+            if not value:
+                continue
+        headers[name] = secrets.field(name, value, where=f"the {name} header of {where}")
+    query: list[str] = []
+    for name, value in request_query(request).items():
+        described = f'query "{name}" of {where}'
+        token = secrets.match(name, unquote_plus(value), where=described)
+        if token is None:
+            token = secrets.text(value, where=described)
+        query.append(f"{name}={token}")
+    body: Any = None
+    body_kind = "raw"
+    numbers: list[str] = []
     if request.body is not None:
         content_type = _content_type(request, headers)
-        body, form = _scrub_body(request.body, content_type, secrets, where)
+        body, body_kind, numbers = _scrub_body(request.body, content_type, secrets, where)
         if request.mime_type and not any(name.lower() == "content-type" for name in headers):
             headers["Content-Type"] = request.mime_type
+    auth: list[str] | None = None
+    if parts.username is not None:
+        password = unquote(parts.password or "")
+        auth = [
+            unquote(parts.username),
+            secrets.token(password, name="url password", where=f"the URL password of {where}")
+            if password
+            else "",
+        ]
     return {
         "name": request.name,
         "method": request.method,
-        "url": secrets.scrub_jwts(url, where=f"the URL of {where}"),
-        "params": params,
+        "origin": origins[_origin(request.url)],
+        "url": secrets.text(parts.path or "/", where=f"the URL of {where}"),
+        "query": "&".join(query),
+        "auth": auth,
         "headers": headers,
         "body": body,
-        "form": form,
+        "body_kind": body_kind,
+        "numbers": numbers,
         "expect": _expected_status(request),
         "extract": [_extract_rule(extractor) for extractor in extractors],
     }
+
+
+def _strings(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for key, child in node.items():
+            yield from _strings(key)
+            yield from _strings(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _strings(child)
 
 
 def _spawn_rate(users: int, seconds: int) -> float:
@@ -372,9 +542,11 @@ def _literal(value: Any) -> str:
 
 _TEMPLATE = '''"""Locust load test generated by PerfSage JMeter MCP.
 
-Load: __LOAD__.
 Run it with:  locust -f <this file> --headless
-Override the target with --host. Edit STAGES (or regenerate) to change the load.
+LOAD describes the load and STAGES carries it; edit STAGES (or regenerate) to change it.
+--host replaces HOST, the origin of the first recorded request, and nothing else.
+Requests to the other recorded origins go to ORIGINS: set the environment
+variable named there to send them somewhere else.
 Recorded credentials are not in this file: INPUTS names the environment
 variables that supply them, and the file refuses to start without them.
 """
@@ -384,15 +556,21 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote_plus
+from xml.sax.saxutils import escape
 
 import gevent
 from locust import HttpUser, LoadTestShape, constant, task
 from locust.exception import StopUser
 
 FLOW_NAME = __FLOW_NAME__
+LOAD = __LOAD__
+# Origin of the first recorded request; --host replaces it.
 HOST = __HOST__
+# Environment variable -> recorded origin (its default), for every other origin.
+ORIGINS: dict[str, str] = __ORIGINS__
 # (end of the stage in seconds since start, users, spawn rate in users per second)
 STAGES: list[tuple[int, int, float]] = __STAGES__
 THINK_TIME_SECONDS = __THINK__
@@ -416,16 +594,79 @@ def _load_inputs() -> dict[str, str]:
     return {name: os.environ[env] for name, env in INPUTS.items()}
 
 
+def _load_origins() -> dict[str, str]:
+    origins = {}
+    for env, recorded in ORIGINS.items():
+        value = os.environ.get(env, recorded).rstrip("/")
+        if not re.fullmatch(r"https?://[^/?#\\s]+", value):
+            raise RuntimeError(f"{env} must be an origin such as https://host:port, got {value!r}")
+        origins[env] = value
+    return origins
+
+
 _INPUT_VALUES = _load_inputs()
+_ORIGIN_VALUES = _load_origins()
 
 
-def _render(template: str, values: dict[str, str], *, form: bool = False) -> str:
+def _render(
+    template: str, values: dict[str, str], encode: Callable[[str], str] | None = None
+) -> str:
+    """Substitute ${name} tokens; encode only applies to values from INPUTS."""
+
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
         value = values[name]
-        return quote_plus(value) if form and name in INPUTS else value
+        return encode(value) if encode is not None and name in INPUTS else value
 
     return _TOKEN.sub(replace, template)
+
+
+def _xml_escape(value: str) -> str:
+    return escape(value, {'"': "&quot;", "\'": "&apos;"})
+
+
+def _number(name: str, text: str) -> int | float:
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        raise RuntimeError(
+            f"{INPUTS[name]} must be a number for the JSON body, got {text!r}"
+        ) from None
+
+
+def _render_json(node: Any, values: dict[str, str], numbers: list[str]) -> Any:
+    if isinstance(node, dict):
+        return {
+            _render(key, values): _render_json(child, values, numbers)
+            for key, child in node.items()
+        }
+    if isinstance(node, list):
+        return [_render_json(child, values, numbers) for child in node]
+    if isinstance(node, str):
+        whole = _TOKEN.fullmatch(node)
+        if whole is not None and whole.group(1) in numbers:
+            return _number(whole.group(1), values[whole.group(1)])
+        return _render(node, values)
+    return node
+
+
+def _body(step: dict[str, Any], values: dict[str, str]) -> bytes | None:
+    body = step["body"]
+    if body is None:
+        return None
+    kind = step["body_kind"]
+    if kind == "json":
+        rendered = _render_json(body, values, step["numbers"])
+        return json.dumps(rendered, separators=(",", ":"), ensure_ascii=False).encode()
+    if kind == "form":
+        return _render(body, values, quote_plus).encode()
+    if kind == "xml":
+        return _render(body, values, _xml_escape).encode()
+    return _render(body, values).encode()
 
 
 def _json_value(text: str, path: list[str | int]) -> str | None:
@@ -518,14 +759,23 @@ class FlowUser(HttpUser):
 
     def _send(self, step: dict[str, Any]) -> None:
         values = self.values
-        body = step["body"]
+        # The query goes out exactly as recorded, like the JMX: never re-encoded.
+        url = _render(step["url"], values)
+        if step["query"]:
+            url = f"{url}?{_render(step['query'], values, quote_plus)}"
+        if step["origin"] is not None:
+            url = _ORIGIN_VALUES[step["origin"]] + url
+        auth = step["auth"]
         with self.client.request(
             step["method"],
-            _render(step["url"], values),
+            url,
             name=step["name"],
-            params=[(_render(k, values), _render(v, values)) for k, v in step["params"]],
-            headers={name: _render(value, values) for name, value in step["headers"].items()},
-            data=None if body is None else _render(body, values, form=step["form"]).encode(),
+            headers={
+                _render(name, values): _render(value, values)
+                for name, value in step["headers"].items()
+            },
+            data=_body(step, values),
+            auth=None if auth is None else (_render(auth[0], values), _render(auth[1], values)),
             catch_response=True,
         ) as response:
             problems = []
@@ -567,6 +817,20 @@ def build_locustfile(
         _require_host(request)
 
     host = _origin(flow.requests[0].url)
+    origins: dict[str, str | None] = {host: None}
+    origin_env: list[EnvInput] = []
+    for request in flow.requests:
+        origin = _origin(request.url)
+        if origin not in origins:
+            env = f"PERFSAGE_ORIGIN_{len(origins) + 1}"
+            origins[origin] = env
+            origin_env.append(
+                EnvInput(
+                    name=env,
+                    description=f"origin of {request.name} (recorded: {origin})",
+                    secret=False,
+                )
+            )
     by_source: dict[int, list[Extractor]] = {}
     defaults: dict[str, str] = {}
     for correlation in report.correlations:
@@ -574,19 +838,21 @@ def build_locustfile(
         defaults[correlation.variable] = correlation.extractor.default_value
 
     secrets = _Secrets()
-    steps = [
-        _step(request, by_source.get(request.index, []), host=host, secrets=secrets)
-        for request in flow.requests
-    ]
+    steps: list[dict[str, Any]] = []
+    # The first pass finds every secret by name; the second also scrubs copies of
+    # them, including copies recorded before the secret itself.
+    for copying in (False, True):
+        secrets.copying = copying
+        steps = [
+            _step(request, by_source.get(request.index, []), origins=origins, secrets=secrets)
+            for request in flow.requests
+        ]
 
     referenced: list[str] = []
     for step in steps:
-        texts = [step["url"], *step["headers"].values()]
-        texts.extend(value for pair in step["params"] for value in pair)
-        if step["body"] is not None:
-            texts.append(step["body"])
-        for text in texts:
-            referenced.extend(_TOKEN.findall(text))
+        for field in ("url", "query", "auth", "headers", "body"):
+            for text in _strings(step[field]):
+                referenced.extend(_TOKEN.findall(text))
 
     inputs: dict[str, str] = {}
     env_inputs: dict[str, EnvInput] = {}
@@ -616,22 +882,31 @@ def build_locustfile(
             values={"names": ",".join(clashes)},
         )
 
+    iterations = profile.loops if profile.strategy in ("fixed", "ramp") else -1
     replacements = {
-        "__LOAD__": _describe_load(profile),
         "__FLOW_NAME__": _literal(flow.name),
+        "__LOAD__": _literal(_describe_load(profile)),
         "__HOST__": _literal(host),
+        "__ORIGINS__": _literal(
+            {env: origin for origin, env in origins.items() if env is not None}
+        ),
         "__STAGES__": _literal(_stages(profile)),
         "__THINK__": _literal(profile.think_time_ms / 1000),
-        "__ITERATIONS__": _literal(profile.loops),
+        "__ITERATIONS__": _literal(iterations),
         "__INPUTS__": _literal(inputs),
         "__INPUT_HELP__": _literal({env: item.description for env, item in env_inputs.items()}),
         "__DEFAULTS__": _literal(defaults),
         "__STEPS__": _literal(steps),
     }
-    source = _TEMPLATE
-    for marker, value in replacements.items():
-        source = source.replace(marker, value)
-    return LocustScript(source=source, required_env=tuple(env_inputs.values()))
+    # One pass, so text inserted for one marker is never scanned for another.
+    markers = re.compile("|".join(map(re.escape, replacements)))
+    source = markers.sub(lambda match: replacements[match.group(0)], _TEMPLATE)
+    return LocustScript(
+        source=source,
+        required_env=tuple(env_inputs.values()),
+        host=host,
+        origin_env=tuple(origin_env),
+    )
 
 
 def write_locustfile(

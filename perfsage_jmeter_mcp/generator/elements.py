@@ -315,6 +315,17 @@ def cache_manager() -> ET.Element:
     return el
 
 
+def request_query(request: CapturedRequest) -> dict[str, str]:
+    """Query arguments as the sampler sends them: raw, never re-encoded."""
+    query = dict(request.query)
+    if not query:
+        query = {
+            name: value
+            for name, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
+        }
+    return query
+
+
 def http_sampler(request: CapturedRequest) -> ET.Element:
     el = _elem(
         "HTTPSamplerProxy",
@@ -322,12 +333,7 @@ def http_sampler(request: CapturedRequest) -> ET.Element:
         testclass="HTTPSamplerProxy",
         testname=request.name,
     )
-    query = dict(request.query)
-    if not query:
-        query = {
-            name: value
-            for name, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
-        }
+    query = request_query(request)
     # postBodyRaw concatenates ALL Argument values into the entity body, so
     # named query args must live on the path — not as Argument siblings.
     if request.body is not None:
