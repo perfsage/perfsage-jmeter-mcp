@@ -53,7 +53,7 @@ For k6 there is no generator. Review the user's k6 script against the JMX:
 
 JMeter: `run_test` with the `plan_path`; keep the `run_id` and `results_path`.
 
-Locust: the generated file sets users, spawn rate and duration itself, and stops when the stages end. Set the variables from `required_env`, then:
+Locust: the generated file sets users, spawn rate and duration itself, and stops when the stages end. Set the variables from `required_env`. `--host` replaces only the origin of the first recorded request; requests to any other recorded origin go to the `PERFSAGE_ORIGIN_<n>` variables listed in `origin_env`, which default to the recorded origins. Point every one of them at the environment the JMeter run used, then:
 
 ```bash
 locust -f locustfile.py --headless --host https://staging.example.com --csv parity

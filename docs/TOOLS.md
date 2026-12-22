@@ -233,7 +233,7 @@ Detect dynamic values and rewrite the flow with JMeter variables.
 
 ## `generate_jmx`
 
-Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
+Build an Apache JMeter 5.6.3 plan from a correlated flow and workload. Every sampler keeps the scheme, host and port of its recorded URL, and the plan has no host override. To test another environment, change the URLs in the flow before you generate the plan.
 
 **Parameters:**
 
@@ -375,9 +375,16 @@ Build a runnable [Locust](https://locust.io) locustfile from the same correlated
 
 - **Requests:** one Locust request per flow request, named like the JMX sampler (`POST /api/auth/login`), so results from both tools line up per label in Reveal. A request fails when the status differs from the recorded 2xx status (otherwise 200).
 - **Correlation:** extractors are replayed from the correlation report (JSON path, regex, boundary; body or headers). A value that is not found takes the extractor's default and fails that request with `correlation <name> not found`. Cookies are kept by the Locust session.
-- **Load:** a `LoadTestShape` built from the workload: fixed and ramp (users and spawn rate), stress (steps of 10 % every `ramp_up_seconds`) and burst. Locust stops when the last stage ends, so the file needs no `-u`, `-r` or `-t` flags. `think_time_ms` is slept before each request, and `loops` (when not `-1`) stops each user after that many iterations.
-- **Secrets:** recorded credentials are not written into the file. This covers Authorization and API-key headers, credential fields in query strings and in JSON or form bodies, and JWTs anywhere. Each is replaced by a `PERFSAGE_SECRET_<NAME>` environment variable. Recorded `Cookie` headers are dropped; the session collects its own cookies. Unresolved `${name}` inputs (for example OpenAPI path parameters) become `PERFSAGE_VAR_<NAME>`. The file fails at start, naming every missing variable.
-- **Host:** requests to the first request's origin are relative to `HOST`, so `--host` retargets the test. Requests to other origins keep their absolute URL.
+- **Load:** a `LoadTestShape` built from the workload: fixed and ramp (users and spawn rate), stress (steps of 10 % every `ramp_up_seconds`) and burst. Locust stops when the last stage ends, so the file needs no `-u`, `-r` or `-t` flags. `think_time_ms` is slept before each request. As in the JMX, `loops` (when not `-1`) stops each user after that many iterations for fixed and ramp, while stress and burst users repeat the flow until the last stage ends.
+- **Wire format:** query strings go out exactly as recorded, as the JMX sends them (`hello%20world` stays `hello%20world`). JSON bodies that carry variables are rebuilt with `json.dumps`, so values with quotes or backslashes keep them valid. `br` and `zstd` are removed from a recorded `Accept-Encoding`, because Locust cannot decode them without optional packages.
+- **Secrets:** recorded credentials are not written into the file. This covers:
+  - Authorization, API-key and other credential headers.
+  - Credential fields in query strings and in form, multipart, JSON and XML/SOAP bodies. In JSON, everything under a credential key is covered, including list items and numbers.
+  - The password in URL user info, which is sent as basic auth.
+  - JWTs anywhere.
+
+  Each secret is replaced by a `PERFSAGE_SECRET_<NAME>` environment variable. A value recorded elsewhere that equals a secret (a `confirm` field, an echoed header) gets its own variable, whose description names the secret it copies. Recorded `Cookie` headers are dropped; the session collects its own cookies. Unresolved `${name}` inputs (for example OpenAPI path parameters) become `PERFSAGE_VAR_<NAME>`. The file fails at start, naming every missing variable.
+- **Hosts:** `--host` replaces `HOST`, the origin of the first request, and nothing else. Each other recorded origin gets a `PERFSAGE_ORIGIN_<n>` variable, listed in `origin_env`, that defaults to the recorded origin. Set those variables to send the other requests elsewhere; until you do, they go to the recorded hosts.
 
 **Example call:** the same `flow` and `correlation_report` as the `generate_jmx` example, with:
 
@@ -402,13 +409,19 @@ Build a runnable [Locust](https://locust.io) locustfile from the same correlated
   "path": "/tmp/locustfile.py",
   "required_env": [
     {
+      "name": "PERFSAGE_SECRET_USER",
+      "description": "\"user\" in the body of POST /api/auth/login (recorded with the same value as PERFSAGE_SECRET_PASS)",
+      "secret": true
+    },
+    {
       "name": "PERFSAGE_SECRET_PASS",
       "description": "\"pass\" in the body of POST /api/auth/login",
       "secret": true
     }
   ],
+  "origin_env": [],
   "command": "locust -f /tmp/locustfile.py --headless",
-  "next_action": "Set PERFSAGE_SECRET_PASS in the environment, then run: locust -f /tmp/locustfile.py --headless"
+  "next_action": "Set PERFSAGE_SECRET_USER, PERFSAGE_SECRET_PASS in the environment, then run: locust -f /tmp/locustfile.py --headless. --host replaces https://shop.perfsage.test only."
 }
 ```
 
@@ -708,7 +721,7 @@ Gate JTL results against an `slo.properties` file.
 
 Merge Kubernetes RCA from SignalPilot for a recorded run window.
 
-**Requires SignalPilot >= 1.1** (`pip install -U perfsage-signalpilot`). When the CLI is missing, returns `available=false` (not an error). SignalPilot 1.0 returns an upgrade error.
+**Requires SignalPilot >= 1.1** (`pipx install "perfsage-signalpilot>=1.1"` or `brew install perfsage/tap/signalpilot`; not the unrelated `signalpilot` PyPI project). When the CLI is missing, returns `available=false` (not an error). SignalPilot 1.0 returns an upgrade error.
 
 **Parameters:**
 

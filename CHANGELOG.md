@@ -2,13 +2,21 @@
 
 ## [0.4.0] - Unreleased
 
+### Breaking
+
+- Sample labels of correlated path segments changed from the value JMeter expanded at run time to the variable name: 0.3 wrote one label per value (`POST /api/cart/c-1234/checkout`, `POST /api/cart/c-5678/checkout`, …), 0.4 writes one label (`POST /api/cart/{cart_id}/checkout`). Plans generated with 0.4 do not match per-label baselines from 0.3 plans for those requests; regenerate the baseline run with 0.4 before comparing labels, for example in Reveal.
+- `generate_jmx`, `generate_locust` and the other workload inputs reject an unknown `strategy` (allowed: fixed, ramp, stress, burst). Before, an unknown strategy silently built a standard thread group.
+
 ### Added
 
 - `generate_locust` turns the flow, correlation report and workload used for `generate_jmx` into a runnable Locust locustfile.
   - Request names match the JMX samplers.
   - Correlation extractors (JSON path, regex, boundary) and cookies are replayed.
-  - Think time and loops carry over, and users and spawn rate come from a `LoadTestShape`: fixed, ramp, stress and burst.
-  - Recorded credentials (auth headers, API keys, passwords, JWTs) are replaced by `PERFSAGE_SECRET_*` environment variables, so no secret is written into the file. The tool returns them as `required_env`.
+  - Think time and loops carry over as in the JMX, and users and spawn rate come from a `LoadTestShape`: fixed, ramp, stress and burst.
+  - Query strings are sent exactly as the JMX sends them, never re-encoded.
+  - Recorded credentials are replaced by `PERFSAGE_SECRET_*` environment variables, so no secret is written into the file. This covers headers, query strings, and form, multipart, JSON and XML bodies, as well as URL user info, JWTs and copies of a secret anywhere. The tool returns them as `required_env`.
+  - `--host` replaces the first request's origin. Every other recorded origin is read from a `PERFSAGE_ORIGIN_<n>` variable (returned as `origin_env`) that defaults to the recorded origin.
+  - Every recorded value is written as a Python literal in a single substitution pass, so traffic cannot inject code into the file.
 - The PerfSage agent pack (`plugins/perfsage`), one plugin for Cursor and Claude Code. It bundles the JMeter, SignalPilot and Reveal MCP servers and four playbooks:
   - release regression
   - capacity and sizing

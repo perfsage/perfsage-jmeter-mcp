@@ -19,7 +19,7 @@ Read each Reveal and SignalPilot tool's input schema before the first call; do n
 
 ## Rules
 
-- Never point the test at production. Confirm the target environment with the user before the first run.
+- Never point the test at production. Confirm the target environment with the user before the first run. A test built from production traffic targets the recorded production hosts until you change them: JMX samplers keep their recorded host, and Locust's `--host` replaces only the first request's origin, while every other origin keeps its recorded value unless its `PERFSAGE_ORIGIN_<n>` variable from `origin_env` is set.
 - The load shape is **declared**. Derive candidate numbers (request rate, concurrency, burst length) from measured production evidence, show the user where each comes from, and get confirmation. Never infer a load model from server behaviour alone.
 - Label every number **measured** or **inferred**.
 - Keep personal data out of the test. Traffic exports often hold real tokens, cookies and customer data. The generators keep correlated values dynamic, and `generate_locust` moves recorded credentials into environment variables. Review the flow for customer data before you save the scripts.
@@ -71,7 +71,7 @@ Set `think_time_ms` from real user pacing when it is known. Convert a measured r
 
 ## 4. Build and run
 
-1. `generate_jmx` with the flow, the `correlation_report` and the workload. Use `generate_locust` with the same inputs if the team runs Locust; it returns `required_env` for any recorded credentials.
+1. Rewrite the production hosts in the flow's request URLs to the confirmed test environment, then `generate_jmx` with the flow, the `correlation_report` and the workload. Use `generate_locust` with the same inputs if the team runs Locust; it returns `required_env` for any recorded credentials and `origin_env` for every origin after the first.
 2. `run_test` with the `plan_path` and `guardrails` (for example `error_rate_threshold` and `p95_ceiling_ms`) so the test stops if the environment collapses. A guardrail `breach` is evidence of reproduction, not a tool failure.
 3. `analyze_results` on the `results_path`.
 4. `correlate_with_signalpilot` with the `run_id` and `namespace`, or SignalPilot's `compare_windows` with the test window and the incident window.

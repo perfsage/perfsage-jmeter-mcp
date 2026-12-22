@@ -205,7 +205,7 @@ Every JMeter-touching tool calls `ensure_environment` first:
 
 Both integrations are optional:
 
-- **SignalPilot ≥ 1.1**: `pip install -U perfsage-signalpilot` (or set `SIGNALPILOT_BIN`). Past test windows need Prometheus (`SIGNALPILOT_PROMETHEUS_URL`).
+- **SignalPilot ≥ 1.1**: `pipx install "perfsage-signalpilot>=1.1"`, `brew install perfsage/tap/signalpilot`, or a binary from [GitHub releases](https://github.com/perfsage/signalpilot/releases) (or set `SIGNALPILOT_BIN`). PyPI can lag behind a release. The PyPI project named `signalpilot` is unrelated. Past test windows need Prometheus (`SIGNALPILOT_PROMETHEUS_URL`).
 - **Reveal**: the [`reveal` binary](https://github.com/perfsage/reveal/releases) (or `REVEAL_BIN`), or Docker with `docker pull aashu3201/reveal`. Set `REVEAL_URL` to also upload results to a Reveal server.
 
 ---

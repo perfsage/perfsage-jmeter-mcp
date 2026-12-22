@@ -107,6 +107,7 @@ RESULT_FIELDS = frozenset(
         "results_path",
         "next_action",
         "required_env",
+        "origin_env",
         "command",
         "knee",
         "stop_reason",
@@ -321,3 +322,40 @@ def test_pack_readme_documents_both_installs() -> None:
     assert "/plugin install perfsage@perfsage" in readme
     assert "~/.cursor/plugins/local/perfsage" in readme
     assert "reveal mcp --url" in readme
+
+
+def test_signalpilot_install_names_the_right_package() -> None:
+    pack = (PACK / "README.md").read_text(encoding="utf-8")
+    root = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    assert 'pipx install "perfsage-signalpilot>=1.1"' in pack
+    assert "brew install perfsage/tap/signalpilot" in pack
+    assert "kubectl krew install signalpilot" in pack
+    assert "https://github.com/perfsage/signalpilot/releases" in pack
+    assert "perfsage-signalpilot>=1.1" in root
+    for text in (pack, root):
+        assert not re.search(r"pip[x3]? install (-U )?\"?signalpilot\b", text)
+        assert not re.search(r"install (-U )?perfsage-signalpilot\b", text)
+
+
+def test_changelog_flags_the_label_change_as_breaking() -> None:
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = changelog.split("## [0.4.0]")[1].split("\n## ")[0]
+
+    assert "### Breaking" in release
+    breaking = release.split("### Breaking")[1].split("### ")[0]
+    assert "{cart_id}" in breaking
+    assert "0.3" in breaking
+    assert "baseline" in breaking
+
+
+def test_docs_say_exactly_what_locust_host_changes() -> None:
+    docs = {
+        "TOOLS.md": (ROOT / "docs" / "TOOLS.md").read_text(encoding="utf-8"),
+        "migration-parity": _skill_text("migration-parity"),
+        "incident-to-load-test": _skill_text("incident-to-load-test"),
+    }
+
+    for name, text in docs.items():
+        assert "retargets the test" not in text, name
+        assert "PERFSAGE_ORIGIN_" in text, name

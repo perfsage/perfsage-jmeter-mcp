@@ -19,7 +19,23 @@ One plugin for Cursor and Claude Code. It bundles three MCP servers and four pla
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) for `uvx` (JMeter MCP installs Java and JMeter itself when they are missing).
-- Optional: `signalpilot` and `reveal` on `PATH` for the other two servers.
+- Optional: `signalpilot` (1.1 or later) and `reveal` on `PATH` for the other two servers.
+
+### Install SignalPilot
+
+SignalPilot is published on PyPI as `perfsage-signalpilot`. The PyPI project named `signalpilot` is an unrelated tool, so do not install that. The playbooks need SignalPilot 1.1 or later (`--window` and `--format json`):
+
+```bash
+pipx install "perfsage-signalpilot>=1.1"
+```
+
+PyPI can lag behind a SignalPilot release; when it does, this command fails because no 1.1 version exists. Use one of these instead:
+
+- Homebrew: `brew install perfsage/tap/signalpilot`
+- krew, once SignalPilot is listed in the krew index: `kubectl krew install signalpilot`
+- A binary or wheel from [GitHub releases](https://github.com/perfsage/signalpilot/releases)
+
+If the binary is not on `PATH`, set `SIGNALPILOT_BIN`.
 
 ## Install in Claude Code
 
@@ -77,7 +93,7 @@ JMeter MCP reads these when they are set:
 | `SIGNALPILOT_BIN` | Path to the `signalpilot` CLI |
 | `SIGNALPILOT_PROMETHEUS_URL` | Read by SignalPilot; needed for windows that ended more than five minutes ago |
 
-Generated Locust scripts read recorded credentials from `PERFSAGE_SECRET_*` variables, and unresolved inputs from `PERFSAGE_VAR_*` variables. The script names any that are missing when it starts.
+Generated Locust scripts read recorded credentials from `PERFSAGE_SECRET_*` variables, and unresolved inputs from `PERFSAGE_VAR_*` variables. The script names any that are missing when it starts. Locust's `--host` replaces only the origin of the first recorded request. Requests to any other recorded origin go to `PERFSAGE_ORIGIN_2`, `PERFSAGE_ORIGIN_3` and so on, which default to the recorded origins.
 
 ## License
 
