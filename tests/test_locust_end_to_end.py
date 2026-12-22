@@ -196,7 +196,7 @@ def test_generated_locustfile_runs_headless_without_failures(
         "GET /login",
         "POST /api/auth/login",
         "GET /api/cart",
-        "POST /api/cart/${cart_id}/checkout",
+        "POST /api/cart/{cart_id}/checkout",
     ):
         assert int(rows[name]["Request Count"]) > 0, name
         assert int(rows[name]["Failure Count"]) == 0, name

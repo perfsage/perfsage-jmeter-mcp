@@ -40,6 +40,13 @@ def test_sampler_name_is_method_and_path() -> None:
     assert _request().name == "GET /api/cart"
 
 
+def test_sampler_name_shows_correlated_path_segments_without_the_dollar() -> None:
+    # JMeter expands ${...} in sample labels, which would give every cart its own label.
+    request = _request(method="POST", url="https://a.test/api/cart/${cart_id}/items/${item}")
+
+    assert request.name == "POST /api/cart/{cart_id}/items/{item}"
+
+
 def test_flow_round_trips_through_a_dict() -> None:
     flow = Flow(
         name="checkout",

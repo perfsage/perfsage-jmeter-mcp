@@ -171,7 +171,7 @@ def test_requests_keep_the_jmx_sampler_names_and_relative_paths() -> None:
         "GET /login",
         "POST /api/auth/login",
         "GET /api/cart",
-        "POST /api/cart/${cart_id}/checkout",
+        "POST /api/cart/{cart_id}/checkout",
     ]
     assert steps[0]["url"] == "/login"
     assert _constant(_login_script().source, "HOST") == "https://shop.perfsage.test"
@@ -437,7 +437,7 @@ def test_generated_user_replays_the_flow_with_extracted_values(
     assert calls[2]["params"] == [("session_id", "sess-live-42")]
     assert calls[3]["url"] == "/api/cart/c-777/checkout"
     assert json.loads(calls[3]["data"]) == {"cart_id": "c-777"}
-    assert calls[3]["name"] == "POST /api/cart/${cart_id}/checkout"
+    assert calls[3]["name"] == "POST /api/cart/{cart_id}/checkout"
     assert all(call["catch_response"] is True for call in calls)
     assert [response.outcome for response in user.client._responses] == ["success"] * 4
 
