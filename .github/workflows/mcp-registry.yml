@@ -1,0 +1,38 @@
+name: Publish to the MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  registry:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait until PyPI serves the version in server.json
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("server.json"))["version"])')"
+          for attempt in $(seq 1 30); do
+            if curl -fsS "https://pypi.org/pypi/perfsage-jmeter-mcp/${version}/json" > /dev/null; then
+              echo "PyPI serves perfsage-jmeter-mcp ${version}"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::perfsage-jmeter-mcp ${version} is not on PyPI after 10 minutes; the registry would reject server.json"
+          exit 1
+
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          ./mcp-publisher --help > /dev/null
+
+      - name: Log in with GitHub OIDC and publish
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
