@@ -17,8 +17,8 @@ def test_every_operation_becomes_a_request_in_deterministic_order() -> None:
     assert [request.name for request in flow.requests] == [
         "GET /v1/pets",
         "POST /v1/pets",
-        "GET /v1/pets/${petId}",
-        "DELETE /v1/pets/${petId}",
+        "GET /v1/pets/{petId}",
+        "DELETE /v1/pets/{petId}",
     ]
     assert flow.source == "openapi"
 

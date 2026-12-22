@@ -256,3 +256,15 @@ def test_http_sampler_puts_query_on_path_when_body_is_set() -> None:
         if prop.text is not None
     }
     assert named == set()
+
+
+def test_sample_labels_never_contain_jmeter_variables() -> None:
+    root = _document()
+    labels = [
+        element.get("testname", "")
+        for element in root.iter()
+        if element.tag in {"HTTPSamplerProxy", "TransactionController"}
+    ]
+
+    assert "POST /api/cart/{cart_id}/checkout" in labels
+    assert [label for label in labels if "${" in label] == []

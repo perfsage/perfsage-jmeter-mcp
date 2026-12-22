@@ -17,7 +17,10 @@ from perfsage_jmeter_mcp.env.detect import CommandRunner
 
 _SIGNALPILOT_REPO = "https://github.com/perfsage/signalpilot"
 _SCHEMA_PREFIX = "perfsage.signalpilot.analysis/1."
-_UPGRADE_HINT = "SignalPilot >= 1.1 required, upgrade with pip install -U perfsage-signalpilot"
+_UPGRADE_HINT = (
+    "SignalPilot >= 1.1 required, upgrade with pipx install 'perfsage-signalpilot>=1.1' "
+    "or brew install perfsage/tap/signalpilot"
+)
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
 _COVERAGE_STATUSES = ("ok", "partial", "skipped", "failed")
 _EXCERPT_CHARS = 200

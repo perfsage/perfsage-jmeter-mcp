@@ -226,6 +226,52 @@ def _parse_int(value: str | None, *, default: int = 0) -> int:
     return int(text)
 
 
+def write_request_samples(source: Path, dest: Path) -> Path:
+    """Copy *source* to *dest* without TransactionController rows.
+
+    Generated plans wrap each request in a TransactionController, which writes a
+    second row with the request's label. Tools that read the raw JTL, such as
+    Reveal, would count every request twice. Kept rows are copied byte for byte.
+    """
+    consumed: list[str] = []
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise errors.AnalysisError(
+            attempted="create the directory for the JTL without transaction controller rows",
+            failure=exc.strerror or type(exc).__name__,
+            values={"path": str(dest.parent)},
+        ) from exc
+    try:
+        with source.open(newline="", encoding="utf-8") as handle, dest.open(
+            "w", newline="", encoding="utf-8"
+        ) as out:
+
+            def _lines() -> Iterator[str]:
+                for line in handle:
+                    consumed.append(line)
+                    yield line
+
+            reader = csv.reader(_lines())
+            header = next(reader, None)
+            out.write("".join(consumed))
+            consumed.clear()
+            for record in reader:
+                raw = "".join(consumed)
+                consumed.clear()
+                # Rows with unquoted commas are longer than the header; zip keeps the prefix.
+                row: dict[str, str | None] = dict(zip(header or [], record, strict=False))
+                if not _is_transaction_parent_row(row):
+                    out.write(raw)
+    except OSError as exc:
+        raise errors.AnalysisError(
+            attempted="write the JTL without transaction controller rows",
+            failure=exc.strerror or type(exc).__name__,
+            values={"path": str(dest), "source": str(source)},
+        ) from exc
+    return dest
+
+
 def _is_transaction_parent_row(row: dict[str, str | None]) -> bool:
     """Detect TransactionController parent samples (parent=false dual-write)."""
     message = row.get("responseMessage") or ""

@@ -5,6 +5,8 @@ from typing import Any
 
 from perfsage_jmeter_mcp import errors
 
+STRATEGIES = ("fixed", "ramp", "stress", "burst")
+
 
 @dataclass(frozen=True)
 class WorkloadProfile:
@@ -20,6 +22,12 @@ class WorkloadProfile:
     burst_start_seconds: int | None = None
 
     def validate(self) -> None:
+        if self.strategy not in STRATEGIES:
+            raise errors.ScriptGenerationError(
+                attempted="validate workload profile",
+                failure="unknown strategy",
+                values={"strategy": self.strategy, "allowed": ",".join(sorted(STRATEGIES))},
+            )
         if self.threads <= 0:
             raise errors.ScriptGenerationError(
                 attempted="validate workload profile",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -10,7 +11,7 @@ from typing import Annotated, Any
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from perfsage_jmeter_mcp import config, errors
+from perfsage_jmeter_mcp import __version__, config, errors
 from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
 from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.correlator import engine
@@ -22,6 +23,7 @@ from perfsage_jmeter_mcp.correlator.engine import (
 from perfsage_jmeter_mcp.editor.apply import edit_jmx as apply_edit_jmx
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.generator.jmx import write_jmx
+from perfsage_jmeter_mcp.generator.locust import write_locustfile
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile, parse_workload
 from perfsage_jmeter_mcp.recorder import har, openapi, postman
 from perfsage_jmeter_mcp.recorder.models import Flow
@@ -503,6 +505,17 @@ def _reveal_section(
     run_id: str,
 ) -> reveal.RevealReport:
     """Reveal for compile_report: analysis and upload fail independently."""
+    url = reveal.resolve_reveal_url()
+    try:
+        results_path = jtl.write_request_samples(results_path, output_dir / results_path.name)
+    except errors.AnalysisError as exc:
+        failure = IntegrationFailure.from_error(exc)
+        return reveal.RevealReport(
+            available=False,
+            detail="",
+            failure=failure,
+            upload_error=failure if url is not None else None,
+        )
     try:
         summary = reveal.generate(
             results_path,
@@ -514,7 +527,6 @@ def _reveal_section(
         summary = reveal.RevealReport(
             available=False, detail="", failure=IntegrationFailure.from_error(exc)
         )
-    url = reveal.resolve_reveal_url()
     if url is None:
         return summary
     try:
@@ -532,6 +544,8 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
     store = RunStore(resolved)
 
     server = FastMCP("perfsage-jmeter-mcp", instructions=SERVER_INSTRUCTIONS)
+    # FastMCP has no version argument and would report the mcp SDK version instead.
+    server._mcp_server.version = __version__
 
     @server.tool()
     def diagnose_environment() -> dict[str, Any]:
@@ -665,6 +679,66 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                 payload["jmx_truncated"] = True
             else:
                 payload["jmx"] = xml
+            return payload
+
+        return _guard(_run)
+
+    @server.tool()
+    def generate_locust(
+        flow: dict[str, Any] | str,
+        correlation_report: dict[str, Any],
+        workload: WorkloadInput,
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a runnable Locust locustfile from the same correlated flow and workload.
+
+        Use after correlate_flow, like generate_jmx. Request names match the JMX
+        samplers; extractors, cookies, think time, users and spawn rate are kept.
+        Recorded credentials are replaced by environment variables listed in
+        required_env. Locust's --host replaces only the first request's origin;
+        each other recorded origin is read from the variable listed in
+        origin_env (default: the recorded origin). Returns path, locustfile (or
+        locustfile_truncated), required_env, origin_env and the command to run
+        it headless.
+        """
+
+        def _run() -> dict[str, Any]:
+            model = _resolve_flow(flow)
+            report_model = _correlation_report_from_dict(correlation_report)
+            profile = _workload_from_dict(workload)
+            if output_path is None:
+                run_id = store.new_run_id("locust")
+                path = resolved.runs / run_id / "locustfile.py"
+            else:
+                path = Path(output_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            script = write_locustfile(model, report_model, profile, path=path)
+            command = f"locust -f {shlex.quote(str(path))} --headless"
+            required = [item.to_dict() for item in script.required_env]
+            if required:
+                names = ", ".join(item["name"] for item in required)
+                next_action = f"Set {names} in the environment, then run: {command}."
+            else:
+                next_action = f"Run: {command}."
+            next_action += f" --host replaces {script.host} only"
+            if script.origin_env:
+                origins = ", ".join(item.name for item in script.origin_env)
+                next_action += (
+                    f"; set {origins} to send the other recorded origins elsewhere"
+                    " (each defaults to its recorded origin)"
+                )
+            next_action += "."
+            payload: dict[str, Any] = {
+                "path": str(path),
+                "required_env": required,
+                "origin_env": [item.to_dict() for item in script.origin_env],
+                "command": command,
+                "next_action": next_action,
+            }
+            if len(script.source) > _JMX_INLINE_LIMIT:
+                payload["locustfile_truncated"] = True
+            else:
+                payload["locustfile"] = script.source
             return payload
 
         return _guard(_run)

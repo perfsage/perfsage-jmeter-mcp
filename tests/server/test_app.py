@@ -5,9 +5,11 @@ from pathlib import Path
 
 import pytest
 
+import perfsage_jmeter_mcp
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import jtl, reveal, slo
 from perfsage_jmeter_mcp.env import detect, provision
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, CapturedResponse, Flow
 from perfsage_jmeter_mcp.runner import executor
 from perfsage_jmeter_mcp.server import app
 from perfsage_jmeter_mcp.server.state import RunStore
@@ -110,6 +112,10 @@ def _fake_run_result(plan: Path, run_id: str, results_path: Path) -> executor.Ru
     )
 
 
+def test_server_reports_the_package_version_to_clients(server) -> None:
+    assert server._mcp_server.version == perfsage_jmeter_mcp.__version__
+
+
 def test_instructions_name_the_environment_gate_and_the_asf_trademark() -> None:
     assert "ensure_environment" in app.SERVER_INSTRUCTIONS
     assert "Apache Software Foundation" in app.SERVER_INSTRUCTIONS
@@ -167,6 +173,7 @@ async def test_every_planned_tool_is_registered(server) -> None:
         "import_traffic",
         "correlate_flow",
         "generate_jmx",
+        "generate_locust",
         "edit_jmx",
         "run_test",
         "discover_workload",
@@ -373,6 +380,136 @@ async def test_the_scripting_pipeline_produces_a_jmx_file(server, tmp_path: Path
     written = Path(generated["path"])
     assert written.is_file()
     assert "${token}" in written.read_text()
+
+
+@pytest.mark.anyio
+async def test_generate_locust_writes_a_locustfile_without_secrets(
+    server, tmp_path: Path
+) -> None:
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow_path"]})
+    out = tmp_path / "locustfile.py"
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": correlated["flow_path"],
+            "correlation_report": correlated["report"],
+            "workload": {"strategy": "ramp", "threads": 5, "ramp_up_seconds": 5,
+                         "duration_seconds": 60},
+            "output_path": str(out),
+        },
+    )
+
+    assert generated["ok"] is True
+    assert Path(generated["path"]) == out
+    source = out.read_text(encoding="utf-8")
+    assert generated["locustfile"] == source
+    assert '"pass":"demo"' not in source
+    assert "Bearer ${token}" in source
+    assert generated["required_env"] == [
+        {
+            "name": "PERFSAGE_SECRET_PASS",
+            "description": '"pass" in the body of POST /api/auth/login',
+            "secret": True,
+        },
+    ]
+    assert generated["command"] == f"locust -f {out} --headless"
+    assert "PERFSAGE_SECRET_PASS" in generated["next_action"]
+    assert generated["origin_env"] == []
+    assert "--host replaces https://shop.perfsage.test" in generated["next_action"]
+
+
+@pytest.mark.anyio
+async def test_generate_locust_names_the_variables_for_other_origins(
+    server, tmp_path: Path
+) -> None:
+    flow = Flow(
+        name="two-hosts",
+        source="har",
+        requests=tuple(
+            CapturedRequest(
+                index=index,
+                method="GET",
+                url=url,
+                headers={},
+                query={},
+                body=None,
+                mime_type=None,
+                response=CapturedResponse(status=200, headers={}, body="", mime_type=""),
+                started_at=float(index),
+            )
+            for index, url in enumerate(("https://app.test/a", "https://auth.test/token"))
+        ),
+    )
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": flow.to_dict(),
+            "correlation_report": {"correlations": [], "suggestions": [], "cookie_managed": []},
+            "workload": {"threads": 1, "duration_seconds": 10},
+            "output_path": str(tmp_path / "locustfile.py"),
+        },
+    )
+
+    assert generated["required_env"] == []
+    assert generated["origin_env"] == [
+        {
+            "name": "PERFSAGE_ORIGIN_2",
+            "description": "origin first used by GET /token (recorded: https://auth.test)",
+            "secret": False,
+        }
+    ]
+    assert "--host replaces https://app.test" in generated["next_action"]
+    assert "PERFSAGE_ORIGIN_2" in generated["next_action"]
+
+
+@pytest.mark.anyio
+async def test_generate_locust_defaults_to_a_run_directory(server) -> None:
+    imported = await _call(
+        server,
+        "import_traffic",
+        {"source_path": str(HAR), "include_response_detail": True},
+    )
+    correlated = await _call(server, "correlate_flow", {"flow": imported["flow_path"]})
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": correlated["flow"],
+            "correlation_report": correlated["report"],
+            "workload": {"threads": 1, "duration_seconds": 10},
+        },
+    )
+
+    path = Path(generated["path"])
+    assert path.name == "locustfile.py"
+    assert path.parent.name.startswith("locust-")
+    assert path.is_file()
+
+
+@pytest.mark.anyio
+async def test_generate_locust_rejects_throughput_rpm(server, tmp_path: Path) -> None:
+    imported = await _call(server, "import_traffic", {"source_path": str(HAR)})
+    generated = await _call(
+        server,
+        "generate_locust",
+        {
+            "flow": imported["flow_path"],
+            "correlation_report": {"correlations": [], "suggestions": [], "cookie_managed": []},
+            "workload": {"threads": 1, "duration_seconds": 10, "throughput_rpm": 60},
+            "output_path": str(tmp_path / "x.py"),
+        },
+    )
+
+    assert generated["ok"] is False
+    assert generated["error"]["type"] == "ScriptGenerationError"
+    assert "throughput_rpm" in generated["error"]["failure"]
 
 
 @pytest.mark.anyio
@@ -746,7 +883,7 @@ async def test_compile_report_passes_slos_url_and_token_to_reveal(
     )
 
     assert payload["ok"] is True, payload
-    assert seen["path"] == JTL
+    assert seen["path"] == tmp_path / "runs" / "r1" / "report" / "reveal" / JTL.name
     assert seen["slo_definitions"] == slo.load_slo_properties(SLO)
     assert (seen["url"], seen["name"], seen["token"]) == (
         "http://reveal.local",
@@ -794,6 +931,48 @@ async def test_compile_report_survives_a_signalpilot_failure(
     )
     assert standalone["ok"] is False
     assert standalone["error"]["type"] == "AnalysisError"
+
+
+@pytest.mark.anyio
+async def test_compile_report_sends_reveal_only_request_samples(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    header, *rows = JTL.read_text(encoding="utf-8").splitlines(keepends=True)
+    parent = (
+        "1735689600000,100,GET /slow,200,"
+        '"Number of samples in transaction : 1, number of failing samples : 0",'
+        "TG 1-1,,true,,145,148,1,1,null,90,0,5\n"
+    )
+    results = tmp_path / "results.jtl"
+    results.write_text(header + "".join(rows) + parent, encoding="utf-8")
+    RunStore(config.PerfSagePaths.for_root(tmp_path)).record(
+        "r1",
+        {
+            "results_path": str(results),
+            "window_start_ms": 1735689600000,
+            "window_end_ms": 1735689660000,
+        },
+    )
+    seen: dict[str, str] = {}
+
+    def fake_generate(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
+        seen["generate"] = path.read_text(encoding="utf-8")
+        return _local_reveal(path, output_dir)
+
+    def fake_upload(path: Path, url: str, **kwargs: object) -> str:
+        seen["upload"] = path.read_text(encoding="utf-8")
+        seen["upload_name"] = path.name
+        return "http://reveal.local/reports/x"
+
+    monkeypatch.setattr(reveal, "generate", fake_generate)
+    monkeypatch.setattr(reveal, "upload", fake_upload)
+    monkeypatch.setenv("REVEAL_URL", "http://reveal.local")
+
+    payload = await _call(server, "compile_report", {"run_id": "r1", "use_reveal": True})
+
+    assert payload["ok"] is True, payload
+    assert seen["generate"] == seen["upload"] == header + "".join(rows)
+    assert seen["upload_name"] == "results.jtl"
 
 
 @pytest.mark.anyio

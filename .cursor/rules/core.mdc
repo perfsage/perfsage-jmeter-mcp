@@ -30,7 +30,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Temurin macOS → `<root>/Contents/Home`; `repair_ext_jar_manifests` for slo-reporter; downloader httpx 120s + ASF checksum
 
 ## recorder Conventions
-- Frozen models; HAR `Z`→`+00:00`; fill `query` from URL when `queryString` empty
+- Frozen models; HAR `Z`→`+00:00`; empty `queryString`/Postman → `models.raw_query(url)` (split, never decoded: `a%26b` stays)
 - OpenAPI: require `openapi|swagger` + `paths` before base_url; preserve server base-path (no `urljoin`)
 - Postman: resolve collection vars; MCP `base_url` overrides `base_url`; unresolved `{{var}}`→`${var}`
 - `Flow.from_dict` wraps KeyError → `RecordingError`; explicit kind + 0 requests → `RecordingError`
@@ -43,13 +43,21 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `editor/`: surgical ElementTree edit; single TG only; new file default (`overwrite=true` to replace)
 - Ops: set_workload, change_method, set_path/header/body, rename_sampler, wrap_loop/while, add_jsr223
 - Targets: TransactionController preferred; nested HTTPSamplerProxy not separate selectors
+- Labels = `CapturedRequest.name`; `${x}` shown as `{x}` (JMeter expands `${}` in labels); JMX and Locust share it
+- `generator/locust.py`: static template, markers substituted in ONE `re.sub` pass, every value a `pformat` literal (never raw text, even in the docstring); hostile-input tests walk the AST
+- Locust parity with JMX: query from `elements.request_query`, sent raw (never `params=`); loops only for fixed/ramp; one label per sampler name
+- Locust secrets: two passes (by name, then copies by value ≥ 8 chars → own `PERFSAGE_SECRET_*` var); JSON subtree under sensitive key (minus descriptor names), XML incl. CDATA, GraphQL inline args (`|json`), multipart, URL userinfo → basic auth; unresolved `${x}` → `PERFSAGE_VAR_*`
+- Sensitive names: last word in `_DESCRIPTOR_WORDS` (type, method, fields…) → not secret; `key` secret unless a `_PLAIN_KEY_WORDS` word (sort, primary…); percent-encoded copies → `${ENV|url}`/`${ENV|form}`; non-finite JSON bodies kept byte for byte
+- Locust hosts: `--host` = first origin only; others `PERFSAGE_ORIGIN_<n>` by first appearance (docstring + `origin_env`), validated via `urlsplit` (port 1–65535); JMX samplers keep recorded host
+- Locust drops `br`/`zstd` from Accept-Encoding (Locust 2.48 has no brotli/zstandard dependency)
+- `WorkloadProfile.validate` rejects unknown strategy (`STRATEGIES`)
 
 ## MCP server
 - Pin `mcp[cli]>=1.2,<2`; `_guard` → `ok` + always `next_action` (additive); never ToolError for PerfSageError
 - Schema via `Annotated[dict, Field(json_schema_extra=…)]` (`WorkloadInput`/`GuardrailInput`/`EditOperations`)
 - Guardrail aliases: `i_understand_the_risk`, `max_error_rate`, `max_p95_ms`; reject unknowns
 - `import_traffic` compact by default; persists full flow under `cache/flows/{flow_id}.json` (`flow_path`)
-- `correlate_flow`/`generate_jmx` accept flow object **or** `flow_path`; `edit_jmx` → then `run_test`
+- `correlate_flow`/`generate_jmx`/`generate_locust` accept flow object **or** `flow_path`; `edit_jmx` → then `run_test`
 - Optional `run_id` (`[A-Za-z0-9._-]{1,64}`); collision → error unless `overwrite=true`
 - `force_docker=true` → `execution_mode=docker` when docker_available (else ready=false)
 
@@ -61,7 +69,9 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `compile_report` never aborts on an integration error: record `IntegrationFailure`, flag it; standalone tools raise
 - Contract fixtures in `tests/fixtures/` are copies/real output, never hand-written
 - `REVEAL_TOKEN` → bearer on upload; redact before truncating, never in reports
+- SignalPilot install: PyPI `perfsage-signalpilot` (PyPI has only 1.0.0; bare `signalpilot` is unrelated), `brew install perfsage/tap/signalpilot` (1.1.0), GitHub release binaries; krew not listed yet
 - SignalPilot >=1.1: `analyze NS --window A..B --format json`; context via `SIGNALPILOT_KUBE_CONTEXT`; envelope `perfsage.signalpilot.analysis/1.x`; shape mismatch raises; exit 127 → available=False
+- Reveal gets `jtl.write_request_samples` copy (no TC rows) in `report/reveal/`; raw generated JTLs double-count in Reveal
 - Reveal 2.x: `REVEAL_BIN`/PATH else docker `aashu3201/reveal` (125/127 → unavailable); `analyze --json`; p99/error SLOs mapped, p90 default; `REVEAL_URL` uploads; verdict does not change MCP verdict
 - `html_report` null unless dir exists; discovery `compile_report(use_knee_results=True)` prefers knee-step JTL
 - Guardrails always-on; loose bounds need ack; statuses completed|aborted_by_guardrail|failed|timed_out
@@ -69,6 +79,16 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 ## TDD / Docs / UX
 - RED→GREEN; suite: `uv run --python 3.12 --extra dev pytest` (e2e marker for real JMeter; first run downloads JDK/JMeter to /tmp/perfsage-smoke, ~6 min)
 - Known pre-existing: ruff I001 in `.agents/skills/.../audit_readme.py`; mypy arg-type in `editor/load.py:49`
-- Version lives in `pyproject.toml`, `__init__.py`, `uv.lock` (`uv lock`)
+- Version lives in `pyproject.toml`, `__init__.py`, `uv.lock` (`uv lock`), `server.json` (x2), both plugin manifests + Claude marketplace entry
+- Locust e2e: `PERFSAGE_LOCUST_BIN=/path/locust` runs `tests/test_locust_end_to_end.py` (skips without locust); test with 3.10/3.11 via `UV_PROJECT_ENVIRONMENT=/tmp/venv31x`
+- pytest addopts has `-q`; add `-o addopts=` (or another `-q` drops the pass count) to see totals
+- Labels changed `${x}`→`{x}` in 0.4: CHANGELOG flags it as breaking for 0.3 baselines
+
+## Agent pack / directories
+- `plugins/perfsage`: `.cursor-plugin/plugin.json` + `.claude-plugin/plugin.json` (`mcpServers: ./mcp.json`), root `mcp.json`, `skills/<name>/SKILL.md` (frontmatter name+description only)
+- No `displayName` in plugin.json and marketplace description under `metadata` (Claude Code 2.1.92 rejects otherwise); validate with `claude plugin validate` old + `npx @anthropic-ai/claude-code@latest`
+- Playbooks name only real tools/params/flags/env vars; `tests/test_agent_pack.py` pins SignalPilot 1.1 / Reveal 2.0 CLI flags and SP/Reveal MCP tool names
+- `server.json` schema 2025-12-11 vendored in `tests/fixtures/mcp-registry/`; `mcp-publisher validate` passes; README holds `mcp-name` marker; `glama.json` maintainers; no Smithery file
+- Never commit `mcp-directory-*.json`
 - `login_flow.har` is correlation-only (`shop.perfsage.test` offline); README must say so
 - Beta feedback ledger: `.beta-test/feedback/{BACKLOG,DEV-PROGRESS}.md`

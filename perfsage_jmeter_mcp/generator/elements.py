@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
-from urllib.parse import parse_qsl, urlsplit
 
 from perfsage_jmeter_mcp.correlator.engine import Extractor
 from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
-from perfsage_jmeter_mcp.recorder.models import CapturedRequest
+from perfsage_jmeter_mcp.recorder.models import CapturedRequest, raw_query
 
 
 def _elem(
@@ -315,6 +314,11 @@ def cache_manager() -> ET.Element:
     return el
 
 
+def request_query(request: CapturedRequest) -> dict[str, str]:
+    """Query arguments as the sampler sends them: raw, never re-encoded."""
+    return dict(request.query) or raw_query(request.url)
+
+
 def http_sampler(request: CapturedRequest) -> ET.Element:
     el = _elem(
         "HTTPSamplerProxy",
@@ -322,12 +326,7 @@ def http_sampler(request: CapturedRequest) -> ET.Element:
         testclass="HTTPSamplerProxy",
         testname=request.name,
     )
-    query = dict(request.query)
-    if not query:
-        query = {
-            name: value
-            for name, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
-        }
+    query = request_query(request)
     # postBodyRaw concatenates ALL Argument values into the entity body, so
     # named query args must live on the path — not as Argument siblings.
     if request.body is not None:

@@ -1,0 +1,23 @@
+{
+  "name": "perfsage",
+  "description": "Performance testing playbooks for agents: run JMeter or Locust tests, compare releases in Reveal and explain the server side with SignalPilot.",
+  "version": "0.4.0",
+  "author": {
+    "name": "Aashish Bajpai",
+    "email": "hello@perfsage.com",
+    "url": "https://perfsage.com"
+  },
+  "homepage": "https://perfsage.com",
+  "repository": "https://github.com/perfsage/perfsage-jmeter-mcp",
+  "license": "MIT",
+  "keywords": [
+    "performance",
+    "load-testing",
+    "jmeter",
+    "locust",
+    "k6",
+    "kubernetes",
+    "mcp"
+  ],
+  "mcpServers": "./mcp.json"
+}

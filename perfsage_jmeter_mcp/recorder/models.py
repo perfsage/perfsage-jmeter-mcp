@@ -1,10 +1,24 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from perfsage_jmeter_mcp import errors
+
+# JMeter expands ${...} in sample labels; labels show a correlated segment as {name}.
+_LABEL_VARIABLE = re.compile(r"\$\{([^}]*)\}")
+
+
+def raw_query(url: str) -> dict[str, str]:
+    """Query arguments exactly as written in the URL, never percent- or plus-decoded."""
+    query: dict[str, str] = {}
+    for piece in urlsplit(url).query.split("&"):
+        if piece:
+            name, _, value = piece.partition("=")
+            query[name] = value
+    return query
 
 
 @dataclasses.dataclass(frozen=True)
@@ -72,7 +86,8 @@ class CapturedRequest:
 
     @property
     def name(self) -> str:
-        return f"{self.method} {self.path}"
+        label_path = _LABEL_VARIABLE.sub(r"{\1}", self.path)
+        return f"{self.method} {label_path}"
 
     def to_dict(self) -> dict[str, Any]:
         return {

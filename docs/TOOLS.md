@@ -233,7 +233,7 @@ Detect dynamic values and rewrite the flow with JMeter variables.
 
 ## `generate_jmx`
 
-Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
+Build an Apache JMeter 5.6.3 plan from a correlated flow and workload. Every sampler keeps the scheme, host and port of its recorded URL, and the plan has no host override. To test another environment, change the URLs in the flow before you generate the plan.
 
 **Parameters:**
 
@@ -355,6 +355,73 @@ Build an Apache JMeter 5.6.3 plan from a correlated flow and workload.
 ```
 
 Plans larger than 200_000 characters return `jmx_truncated: true` instead of inline `jmx`.
+
+---
+
+## `generate_locust`
+
+Build a runnable [Locust](https://locust.io) locustfile from the same correlated flow, correlation report and workload as `generate_jmx`.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `flow` | object \| str | required | Correlated flow JSON or the `flow_path` from `correlate_flow` |
+| `correlation_report` | object | required | Report from `correlate_flow` |
+| `workload` | object | required | Same schema as `generate_jmx`; `throughput_rpm` is rejected |
+| `output_path` | str \| null | `null` | Defaults to `~/.perfsage/runs/locust-*/locustfile.py` |
+
+**What the file contains:**
+
+- **Requests:** one Locust request per flow request, named like the JMX sampler (`POST /api/auth/login`), so results from both tools line up per label in Reveal. A request fails when the status differs from the recorded 2xx status (otherwise 200).
+- **Correlation:** extractors are replayed from the correlation report (JSON path, regex, boundary; body or headers). A value that is not found takes the extractor's default and fails that request with `correlation <name> not found`. Cookies are kept by the Locust session.
+- **Load:** a `LoadTestShape` built from the workload: fixed and ramp (users and spawn rate), stress (steps of 10 % every `ramp_up_seconds`) and burst. Locust stops when the last stage ends, so the file needs no `-u`, `-r` or `-t` flags. `think_time_ms` is slept before each request. As in the JMX, `loops` (when not `-1`) stops each user after that many iterations for fixed and ramp, while stress and burst users repeat the flow until the last stage ends.
+- **Wire format:** query strings go out exactly as recorded, as the JMX sends them (`hello%20world` stays `hello%20world`). JSON bodies that carry variables are rebuilt with `json.dumps`, so values with quotes or backslashes keep them valid. `br` and `zstd` are removed from a recorded `Accept-Encoding`, because Locust cannot decode them without optional packages.
+- **Secrets:** a value is treated as a credential when its field has a credential name (password, token, secret, API key, session, PIN, …). Names that only describe a credential are excluded, either by their last word (`token_type`, `auth_method`, `password_policy`) or because they name a plain key (`sort_key`, `primary_key`, `public_key`). Credentials are found in:
+  - Authorization, API-key and other credential headers.
+  - Credential fields in query strings and in form, multipart, JSON and XML/SOAP bodies, including CDATA. In JSON, everything under a credential key is covered (list items and numbers too), except fields that only describe it.
+  - Credential-named string arguments written inline in a GraphQL `query` inside a JSON body.
+  - The password in URL user info, which is sent as basic auth.
+  - JWTs anywhere.
+
+  Each secret is replaced by a `PERFSAGE_SECRET_<NAME>` environment variable. A secret of 8 or more characters is also found where it is copied: as another whole value (a `confirm` field, an echoed header, which gets its own variable naming the secret it copies), inside other text, or percent-encoded (re-encoded the same way at run time). Shorter copies are left alone, because short values such as `name` or `password` collide with ordinary data; a field whose name does not mark it as a credential is not scrubbed either. A JSON body with NaN, Infinity or numbers such as `1e999` is kept byte for byte, as the JMX sends it, with its secrets replaced in place. Recorded `Cookie` headers are dropped; the session collects its own cookies. Unresolved `${name}` inputs (for example OpenAPI path parameters) become `PERFSAGE_VAR_<NAME>`. The file fails at start, naming every missing variable.
+- **Hosts:** `--host` replaces `HOST`, the origin of the first request, and nothing else. Each other recorded origin gets a `PERFSAGE_ORIGIN_<n>` variable, listed in `origin_env` and in the file's docstring, that defaults to the recorded origin. Origins are numbered in order of first appearance, starting at 2 (`HOST` is the first). A value that is not `http(s)://host[:port]` with a port from 1 to 65535 stops the file at start. Set those variables to send the other requests elsewhere; until you do, they go to the recorded hosts.
+
+**Example call:** the same `flow` and `correlation_report` as the `generate_jmx` example, with:
+
+```json
+{
+  "workload": {
+    "strategy": "ramp",
+    "threads": 50,
+    "ramp_up_seconds": 25,
+    "duration_seconds": 300,
+    "think_time_ms": 1000
+  },
+  "output_path": "/tmp/locustfile.py"
+}
+```
+
+**Example response** (`locustfile` omitted):
+
+```json
+{
+  "ok": true,
+  "path": "/tmp/locustfile.py",
+  "required_env": [
+    {
+      "name": "PERFSAGE_SECRET_PASS",
+      "description": "\"pass\" in the body of POST /api/auth/login",
+      "secret": true
+    }
+  ],
+  "origin_env": [],
+  "command": "locust -f /tmp/locustfile.py --headless",
+  "next_action": "Set PERFSAGE_SECRET_PASS in the environment, then run: locust -f /tmp/locustfile.py --headless. --host replaces https://shop.perfsage.test only."
+}
+```
+
+The generated file declares the load as data, for example `STAGES = [(300, 50, 2.0)]` (end second, users, spawn rate) and `THINK_TIME_SECONDS = 1.0`. Files larger than 200_000 characters return `locustfile_truncated: true` instead of inline `locustfile`. Locust itself is not a dependency of this package; install it where the test runs (`pip install locust`).
 
 ---
 
@@ -650,7 +717,7 @@ Gate JTL results against an `slo.properties` file.
 
 Merge Kubernetes RCA from SignalPilot for a recorded run window.
 
-**Requires SignalPilot >= 1.1** (`pip install -U perfsage-signalpilot`). When the CLI is missing, returns `available=false` (not an error). SignalPilot 1.0 returns an upgrade error.
+**Requires SignalPilot >= 1.1** (`pipx install "perfsage-signalpilot>=1.1"` or `brew install perfsage/tap/signalpilot`; not the unrelated `signalpilot` PyPI project). When the CLI is missing, returns `available=false` (not an error). SignalPilot 1.0 returns an upgrade error.
 
 **Parameters:**
 

@@ -18,6 +18,8 @@
   <a href="https://perfsage.com">🌐 PerfSage</a>
 </p>
 
+<!-- mcp-name: io.github.perfsage/perfsage-jmeter-mcp -->
+
 ---
 
 ## 🎯 What you get
@@ -28,7 +30,7 @@ Point Cursor / Claude at this MCP server and ask for a performance test. It will
 
 1. **Heal** Java + Apache JMeter **5.6.3** + plugins under `~/.perfsage` (Docker fallback if needed)
 2. **Import** HAR / OpenAPI / Postman traffic
-3. **Auto-correlate** tokens, cookies, and IDs into JMeter variables
+3. **Auto-correlate** tokens, cookies, and IDs into JMeter variables, and generate a JMeter plan or a **Locust** script from the same flow
 4. **Discover** the throughput knee when you don’t know the workload
 5. **Report** a PASS / WARN / FAIL led by **p95 + p99** (never averages alone)
 
@@ -82,6 +84,23 @@ Then say:
 
 That’s the whole onboarding.
 
+### 🧳 PerfSage agent pack (Cursor + Claude Code)
+
+[`plugins/perfsage`](./plugins/perfsage) is one plugin for both Cursor and Claude Code. It bundles this server, SignalPilot MCP and Reveal MCP, plus four playbooks:
+
+- is this release slower than the last one, and why
+- capacity test and sizing
+- prove parity when migrating JMeter to k6/Locust
+- turn a production incident into a load test
+
+```text
+# Claude Code
+/plugin marketplace add perfsage/perfsage-jmeter-mcp
+/plugin install perfsage@perfsage
+```
+
+For Cursor, and for the SignalPilot and Reveal servers, see the [pack README](./plugins/perfsage/README.md).
+
 > **Fixture note:** `tests/recorder/fixtures/login_flow.har` targets `shop.perfsage.test`, which is **offline**. Use it to demo **correlation / JMX generation** only — not live `run_test` smoke. For runnable demos, import a HAR against a real host (for example JSONPlaceholder or your own staging URL).
 
 ---
@@ -108,7 +127,7 @@ That’s the whole onboarding.
 |:----:|---|---|
 | 1️⃣ | `ensure_environment` | Ready runtime (native or Docker) |
 | 2️⃣ | `import_traffic` | Clean application Flow (static noise filtered) |
-| 3️⃣ | `correlate_flow` + `generate_jmx` | Replayable JMeter 5.6.3 plan |
+| 3️⃣ | `correlate_flow` + `generate_jmx` / `generate_locust` | Replayable JMeter 5.6.3 plan or Locust script |
 | 4️⃣ | `edit_jmx` (optional) | Workload / structure tweaks (burst, loops, JSR223, …) |
 | 5️⃣ | `run_test` / `discover_workload` | Guarded execution + capacity profile |
 | 6️⃣ | `compile_report` | Markdown + HTML + JSON, verdict first |
@@ -146,6 +165,7 @@ Agent: compile_report → PASS/WARN/FAIL leading with p95 + p99
 | 📥 `import_traffic` | HAR / OpenAPI / Postman → Flow |
 | 🔗 `correlate_flow` | Dynamic values → variables + extractors |
 | 📝 `generate_jmx` | Correlated Flow → JMeter 5.6.3 plan |
+| 🐍 `generate_locust` | Same Flow + workload → runnable locustfile (secrets stay in env vars) |
 | ✏️ `edit_jmx` | Structured ops on an existing plan (new file by default) |
 | 🚀 `run_test` | Execute with always-on guardrails |
 | 📈 `discover_workload` | Adaptive knee-point discovery |
@@ -185,7 +205,7 @@ Every JMeter-touching tool calls `ensure_environment` first:
 
 Both integrations are optional:
 
-- **SignalPilot ≥ 1.1**: `pip install -U perfsage-signalpilot` (or set `SIGNALPILOT_BIN`). Past test windows need Prometheus (`SIGNALPILOT_PROMETHEUS_URL`).
+- **SignalPilot ≥ 1.1**: `pipx install "perfsage-signalpilot>=1.1"`, `brew install perfsage/tap/signalpilot`, or a binary from [GitHub releases](https://github.com/perfsage/signalpilot/releases) (or set `SIGNALPILOT_BIN`). PyPI can lag behind a release. The PyPI project named `signalpilot` is unrelated. Past test windows need Prometheus (`SIGNALPILOT_PROMETHEUS_URL`).
 - **Reveal**: the [`reveal` binary](https://github.com/perfsage/reveal/releases) (or `REVEAL_BIN`), or Docker with `docker pull aashu3201/reveal`. Set `REVEAL_URL` to also upload results to a Reveal server.
 
 ---
@@ -199,6 +219,7 @@ uv run --python 3.12 --extra dev mypy perfsage_jmeter_mcp
 ```
 
 Real JMeter e2e: `tests/test_end_to_end.py` (`e2e` marker).  
+Real Locust e2e: `tests/test_locust_end_to_end.py` runs a generated locustfile headless against a local server (needs `locust` on `PATH` or `PERFSAGE_LOCUST_BIN`).  
 Architecture notes: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
 
 ---

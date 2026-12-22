@@ -45,3 +45,37 @@ uvx twine check dist/*
 uv pip install --force-reinstall dist/*.whl
 perfsage-jmeter-mcp --help   # or: python -m perfsage_jmeter_mcp --help
 ```
+
+## Directories and the agent pack
+
+These steps come after the PyPI release, because each listing points at the published package.
+
+### Official MCP Registry
+
+`server.json` describes the PyPI package as `io.github.perfsage/perfsage-jmeter-mcp`. The registry checks ownership in two ways:
+
+- The `<!-- mcp-name: io.github.perfsage/perfsage-jmeter-mcp -->` line in `README.md`, which PyPI shows as the package description.
+- A GitHub login with access to the `perfsage` organisation.
+
+Keep `version` in `server.json` (top level and package) equal to the PyPI version; `tests/test_registry_metadata.py` checks it against the vendored schema.
+
+```bash
+mcp-publisher validate        # schema and registry rules, no publish
+mcp-publisher login github
+mcp-publisher publish
+```
+
+### Glama
+
+`glama.json` names the maintainers who can claim the server on glama.ai; Glama needs it for repositories owned by an organisation.
+
+### Smithery
+
+Smithery no longer reads a repository file: `smithery.yaml` is retired, and listings are added from its website. There is nothing to commit.
+
+### Agent pack (Cursor and Claude Code)
+
+`plugins/perfsage` is the plugin. `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json` at the repository root list it. Keep the plugin `version` fields equal to the package version (`tests/test_agent_pack.py` checks them).
+
+- Claude Code: once the pack is on the default branch, `/plugin marketplace add perfsage/perfsage-jmeter-mcp` works with no further step. `claude plugin validate .` and `claude plugin validate ./plugins/perfsage` check both manifests.
+- Cursor: submit the repository on the Cursor Marketplace publish page; every plugin is reviewed before listing.

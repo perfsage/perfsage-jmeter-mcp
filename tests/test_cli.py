@@ -30,5 +30,5 @@ def test_cli_help_exits_zero() -> None:
     assert "usage" in proc.stdout.lower() or "MCP" in proc.stdout
 
 
-def test_package_versions_agree_on_0_3_0() -> None:
-    assert __version__ == version("perfsage-jmeter-mcp") == "0.3.0"
+def test_package_versions_agree_on_0_4_0() -> None:
+    assert __version__ == version("perfsage-jmeter-mcp") == "0.4.0"
