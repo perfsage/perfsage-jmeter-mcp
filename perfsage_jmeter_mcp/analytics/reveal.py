@@ -5,8 +5,9 @@ import os
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
-from typing import Any, TypeVar
+from pathlib import Path, PurePath
+from typing import Any, NoReturn, TypeVar
+from uuid import uuid4
 
 import httpx
 
@@ -22,6 +23,7 @@ _INSTALL_HINT = (
 _DOCKER_DAEMON_ERRORS = ("cannot connect to the docker daemon", "failed to connect to the docker")
 _UPLOAD_TIMEOUT_SECONDS = 300.0
 _EXCERPT_CHARS = 200
+_REQUIRED_OBJECTIVES = ("p90_ms", "p99_ms", "error_rate_pct")
 _KPI_FIELDS = {
     "samples": "rows",
     "duration_s": "duration_s",
@@ -124,12 +126,16 @@ def build_native_argv(
     ]
 
 
-def build_docker_argv(jtl: Path, flags: Sequence[str] = ()) -> list[str]:
-    source = str(jtl.resolve())
-    if ":" in source:
+def build_docker_argv(jtl: PurePath, flags: Sequence[str] = (), *, name: str) -> list[str]:
+    """Argv for the container; *jtl* must be absolute.
+
+    ``--mount`` (unlike ``-v``) carries drive letters and colons, but is comma-separated.
+    """
+    source = str(jtl)
+    if "," in source:
         raise errors.AnalysisError(
             attempted="mount JTL into the Reveal container",
-            failure="docker -v cannot mount a path containing ':'",
+            failure="docker --mount cannot carry a path containing ','",
             values={"jtl": source},
         )
     target = f"/data/{jtl.name}"
@@ -137,8 +143,10 @@ def build_docker_argv(jtl: Path, flags: Sequence[str] = ()) -> list[str]:
         "docker",
         "run",
         "--rm",
-        "-v",
-        f"{source}:{target}:ro",
+        "--name",
+        name,
+        "--mount",
+        f"type=bind,source={source},target={target},readonly",
         REVEAL_IMAGE,
         "analyze",
         target,
@@ -147,6 +155,21 @@ def build_docker_argv(jtl: Path, flags: Sequence[str] = ()) -> list[str]:
         "/tmp/report.rvl",
         *flags,
     ]
+
+
+def _remove_timed_out_container(
+    name: str, *, runner: CommandRunner, reason: str
+) -> NoReturn:
+    """Killing the docker CLI on timeout does not stop the container, so remove it."""
+    code, _, stderr = runner(["docker", "rm", "-f", name])
+    values: dict[str, Any] = {"exit_code": 124, "container": name, "container_removed": code == 0}
+    if code != 0:
+        values["remove_stderr"] = stderr.strip()
+    raise errors.AnalysisError(
+        attempted="analyse JTL with Reveal in Docker",
+        failure=reason or "docker run timed out",
+        values=values,
+    )
 
 
 def _mismatch(path: str, expected: str, got: object) -> errors.AnalysisError:
@@ -221,7 +244,10 @@ def _summarise(
         engine=engine,
         verdict=verdict,
         slo_pass=slo_pass,
-        slo_config={key: _number(config, key, "analysis.config") for key in config},
+        slo_config={
+            key: _number(config, key, "analysis.config")
+            for key in (*_REQUIRED_OBJECTIVES, *config)
+        },
         breached_labels=tuple(breached),
         kpis={
             name: _number(overall, source, "analysis.overall")
@@ -248,9 +274,10 @@ def _analyze(
     flags: Sequence[str],
 ) -> RevealReport:
     binary = resolve_reveal_bin()
+    container = f"perfsage-reveal-{uuid4().hex}"
     if binary is None:
         engine = "docker"
-        argv = build_docker_argv(jtl, flags)
+        argv = build_docker_argv(jtl.resolve(), flags, name=container)
     else:
         engine = "native"
         argv = build_native_argv(binary, jtl, output_dir, flags)
@@ -258,6 +285,8 @@ def _analyze(
     reason = stderr.strip()
 
     if engine == "docker":
+        if code == 124:
+            _remove_timed_out_container(container, runner=runner, reason=reason)
         if code == 127:
             return _unavailable(f"no reveal binary and docker could not be run: {reason}")
         daemon_down = any(text in reason.lower() for text in _DOCKER_DAEMON_ERRORS)

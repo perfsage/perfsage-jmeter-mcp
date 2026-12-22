@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -66,8 +67,9 @@ def test_native_binary_runs_analyze_with_json_and_a_bundle_path(
 
 
 def test_docker_fallback_mounts_only_the_jtl_read_only(
-    jtl_file: Path, tmp_path: Path, no_binary: None
+    jtl_file: Path, tmp_path: Path, no_binary: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(reveal, "uuid4", lambda: UUID(int=1))
     runner = _Runner()
 
     report = reveal.generate(jtl_file, tmp_path / "out", runner=runner)
@@ -77,8 +79,10 @@ def test_docker_fallback_mounts_only_the_jtl_read_only(
             "docker",
             "run",
             "--rm",
-            "-v",
-            f"{jtl_file}:/data/results.jtl:ro",
+            "--name",
+            f"perfsage-reveal-{UUID(int=1).hex}",
+            "--mount",
+            f"type=bind,source={jtl_file},target=/data/results.jtl,readonly",
             "aashu3201/reveal:latest",
             "analyze",
             "/data/results.jtl",
@@ -88,6 +92,59 @@ def test_docker_fallback_mounts_only_the_jtl_read_only(
         ]
     ]
     assert report.engine == "docker"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PureWindowsPath(r"C:\Users\Ana Maria\runs\results.jtl"),
+        PurePosixPath("/home/ana/runs/a:b/results.jtl"),
+    ],
+)
+def test_docker_mount_carries_drive_letters_and_colons(path: PurePath) -> None:
+    argv = reveal.build_docker_argv(path, name="n")
+
+    assert f"type=bind,source={path},target=/data/results.jtl,readonly" in argv
+
+
+@pytest.mark.parametrize("path", ["/runs/a,b/results.jtl", "/runs/results,1.jtl"])
+def test_docker_mount_rejects_commas(path: str) -> None:
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.build_docker_argv(PurePosixPath(path), name="n")
+
+    assert excinfo.value.values["jtl"] == path
+
+
+@pytest.mark.parametrize("cleanup", [(0, "", ""), (1, "", "No such container")])
+def test_a_docker_timeout_removes_the_container(
+    jtl_file: Path, tmp_path: Path, no_binary: None, cleanup: tuple[int, str, str]
+) -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        calls.append(argv)
+        return (124, "", "timed out after 300 seconds") if argv[1] == "run" else cleanup
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=runner)
+
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[1] == ["docker", "rm", "-f", name]
+    assert excinfo.value.values["container"] == name
+    assert excinfo.value.values["container_removed"] is (cleanup[0] == 0)
+
+
+@pytest.mark.parametrize("missing", ["p90_ms", "p99_ms", "error_rate_pct"])
+def test_a_config_without_an_objective_raises(
+    jtl_file: Path, tmp_path: Path, native: None, missing: str
+) -> None:
+    analysis = copy.deepcopy(ANALYSIS)
+    del analysis["config"][missing]
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=_Runner(stdout=json.dumps(analysis)))
+
+    assert excinfo.value.values["field"] == f"analysis.config.{missing}"
 
 
 def test_global_slos_become_reveal_objectives(
