@@ -10,6 +10,7 @@ import pytest
 
 from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.analytics import reveal, slo
+from perfsage_jmeter_mcp.env import detect
 
 # Trimmed from `reveal 2.0.0 analyze sample_results.jtl --json --p99-ms 500`.
 ANALYSIS: dict[str, Any] = {
@@ -335,3 +336,16 @@ def test_a_failed_upload_raises(
         )
 
     assert excinfo.value.attempted == "upload JTL to Reveal"
+
+
+def test_an_unrunnable_reveal_binary_is_a_structured_error(
+    jtl_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REVEAL_BIN", str(tmp_path))
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=detect.make_runner())
+
+    assert excinfo.value.failure.startswith("command could not be executed")
+    assert excinfo.value.values["binary"] == str(tmp_path)
+    assert excinfo.value.values["exit_code"] == 126

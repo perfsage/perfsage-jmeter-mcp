@@ -266,6 +266,13 @@ def _analyze(
                 f"no reveal binary and the docker daemon or image is unavailable: {reason}"
             )
 
+    if code == 126:
+        raise errors.AnalysisError(
+            attempted="analyse JTL with Reveal",
+            failure=f"command could not be executed: {reason}",
+            values={"exit_code": code, "binary": argv[0]},
+        )
+
     # Exit 2 is an SLO breach when an analysis was printed, else a usage error.
     if code != 0 and not (code == 2 and stdout.strip()):
         raise errors.AnalysisError(

@@ -269,3 +269,38 @@ def test_make_runner_reports_a_timeout_as_124_not_missing_command() -> None:
 
     assert code == 124
     assert "timed out" in stderr
+
+
+@pytest.mark.parametrize("kind", ["not_executable", "directory", "wrong_format"])
+def test_make_runner_reports_an_unrunnable_command_as_126(tmp_path: Path, kind: str) -> None:
+    target = tmp_path / "tool"
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_bytes(b"\x00\x01\x02 not a program")
+        target.chmod(0o755 if kind == "wrong_format" else 0o644)
+
+    code, stdout, stderr = detect.make_runner()([str(target)])
+
+    assert (code, stdout) == (126, "")
+    assert str(target) in stderr
+
+
+def test_make_runner_decodes_utf8_and_replaces_bad_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    real_run = detect.subprocess.run
+
+    def spy(argv: list[str], **kwargs: object) -> object:
+        seen.update(kwargs)
+        return real_run(argv, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(detect.subprocess, "run", spy)
+
+    code, stdout, _ = detect.make_runner()(
+        [sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'caf\xc3\xa9 \xff')"]
+    )
+
+    assert (code, stdout) == (0, "café \ufffd")
+    assert (seen["encoding"], seen["errors"]) == ("utf-8", "replace")

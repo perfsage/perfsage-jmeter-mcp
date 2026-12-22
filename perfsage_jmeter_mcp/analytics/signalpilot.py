@@ -141,7 +141,10 @@ def resolve_signalpilot_bin() -> str:
 
 def build_env(context: str | None) -> dict[str, str]:
     """Environment overrides for the SignalPilot process (it has no --context flag)."""
-    return {} if context is None else {"SIGNALPILOT_KUBE_CONTEXT": context}
+    env = {"PYTHONIOENCODING": "utf-8"}
+    if context is not None:
+        env["SIGNALPILOT_KUBE_CONTEXT"] = context
+    return env
 
 
 def build_argv(
@@ -459,6 +462,13 @@ def correlate(
                 f"{_SIGNALPILOT_REPO} to enable Kubernetes RCA correlation "
                 "(or set SIGNALPILOT_BIN to the absolute CLI path)"
             ),
+        )
+
+    if code == 126:
+        raise errors.AnalysisError(
+            attempted="correlate with SignalPilot",
+            failure=f"command could not be executed: {stderr.strip()}",
+            values={"exit_code": code, "binary": argv[0]},
         )
 
     if code != 0:

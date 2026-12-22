@@ -171,8 +171,10 @@ def test_a_namespace_that_would_parse_as_an_option_raises(namespace: str) -> Non
 
 
 def test_kube_context_travels_in_the_environment() -> None:
-    assert signalpilot.build_env("staging") == {"SIGNALPILOT_KUBE_CONTEXT": "staging"}
-    assert signalpilot.build_env(None) == {}
+    utf8 = {"PYTHONIOENCODING": "utf-8"}
+
+    assert signalpilot.build_env("staging") == {**utf8, "SIGNALPILOT_KUBE_CONTEXT": "staging"}
+    assert signalpilot.build_env(None) == utf8
 
 
 def test_the_envelope_is_mapped_into_the_report() -> None:
@@ -361,3 +363,14 @@ def test_non_finite_statistics_become_null() -> None:
 
     assert "Infinity" in payload
     assert _correlate(0, payload).regressions[0].z_score is None
+
+
+def test_an_unrunnable_binary_is_a_structured_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIGNALPILOT_BIN", "/opt/broken/signalpilot")
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        _correlate(126, stderr="[Errno 13] Permission denied")
+
+    assert "Permission denied" in excinfo.value.failure
+    assert excinfo.value.values["binary"] == "/opt/broken/signalpilot"
+    assert excinfo.value.values["exit_code"] == 126

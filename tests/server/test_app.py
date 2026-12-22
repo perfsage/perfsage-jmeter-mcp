@@ -701,7 +701,7 @@ async def test_correlate_with_signalpilot_passes_context_deployment_and_run_id(
 
     assert payload["ok"] is True, payload
     assert payload["available"] is True
-    assert envs == [{"SIGNALPILOT_KUBE_CONTEXT": "staging"}]
+    assert envs == [{"PYTHONIOENCODING": "utf-8", "SIGNALPILOT_KUBE_CONTEXT": "staging"}]
     assert calls[0][1:3] == ["analyze", "shop"]
     assert calls[0][-4:] == ["--deployment", "api", "--run-id", "r1"]
 
