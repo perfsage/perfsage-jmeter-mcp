@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -11,6 +12,7 @@ from pydantic import Field
 
 from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
+from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.correlator import engine
 from perfsage_jmeter_mcp.correlator.engine import (
     Correlation,
@@ -470,6 +472,60 @@ def _import_flow(
     return flow
 
 
+def _kubernetes_section(
+    namespace: str, start_ms: int, end_ms: int, run_id: str
+) -> signalpilot.SignalPilotReport:
+    """SignalPilot for compile_report: a failure is reported, not raised."""
+    try:
+        return signalpilot.correlate(
+            namespace,
+            start_ms,
+            end_ms,
+            runner=detect.make_runner(timeout=120, env=signalpilot.build_env(None)),
+            run_id=run_id,
+        )
+    except errors.AnalysisError as exc:
+        return signalpilot.SignalPilotReport(
+            available=False,
+            namespace=namespace,
+            window_start_ms=start_ms,
+            window_end_ms=end_ms,
+            findings=(),
+            detail="",
+            failure=IntegrationFailure.from_error(exc),
+        )
+
+
+def _reveal_section(
+    results_path: Path,
+    output_dir: Path,
+    slo_definitions: tuple[slo.SLODefinition, ...],
+    run_id: str,
+) -> reveal.RevealReport:
+    """Reveal for compile_report: analysis and upload fail independently."""
+    try:
+        summary = reveal.generate(
+            results_path,
+            output_dir,
+            runner=detect.make_runner(timeout=300),
+            slo_definitions=slo_definitions,
+        )
+    except errors.AnalysisError as exc:
+        summary = reveal.RevealReport(
+            available=False, detail="", failure=IntegrationFailure.from_error(exc)
+        )
+    url = reveal.resolve_reveal_url()
+    if url is None:
+        return summary
+    try:
+        report_url = reveal.upload(
+            results_path, url, name=run_id, token=reveal.resolve_reveal_token()
+        )
+    except errors.AnalysisError as exc:
+        return replace(summary, upload_error=IntegrationFailure.from_error(exc))
+    return replace(summary, report_url=report_url)
+
+
 def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
     resolved = paths if paths is not None else config.PerfSagePaths.default()
     resolved.ensure()
@@ -905,25 +961,14 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
             kubernetes_report = None
             if namespace is not None:
                 start_ms, end_ms = _window_ms(recorded)
-                kubernetes_report = signalpilot.correlate(
-                    namespace,
-                    start_ms,
-                    end_ms,
-                    runner=detect.make_runner(timeout=120),
-                    run_id=run_id,
-                )
+                kubernetes_report = _kubernetes_section(namespace, start_ms, end_ms, run_id)
 
             reveal_report = None
             report_dir = resolved.runs / run_id / "report"
             report_dir.mkdir(parents=True, exist_ok=True)
             if use_reveal:
-                reveal_report = reveal.generate(
-                    results_path,
-                    report_dir / "reveal",
-                    runner=detect.make_runner(timeout=300),
-                    slo_definitions=slo_definitions,
-                    reveal_url=reveal.resolve_reveal_url(),
-                    upload_name=run_id,
+                reveal_report = _reveal_section(
+                    results_path, report_dir / "reveal", slo_definitions, run_id
                 )
 
             discovery_outcome = None
@@ -984,10 +1029,12 @@ def create_server(paths: config.PerfSagePaths | None = None) -> FastMCP:
                     "report_paths": {key: str(path) for key, path in written.items()},
                 },
             )
+            payload = built.to_dict()
             return {
                 "verdict": built.verdict,
+                "integration_failures": payload["integration_failures"],
                 "paths": {key: str(path) for key, path in written.items()},
-                "report": built.to_dict(),
+                "report": payload,
             }
 
         return _guard(_run)

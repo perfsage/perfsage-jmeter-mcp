@@ -314,45 +314,109 @@ def test_resolve_reveal_bin_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert reveal.resolve_reveal_bin() is None
 
 
-def test_the_jtl_is_uploaded_when_a_reveal_url_is_given(
-    jtl_file: Path, tmp_path: Path, native: None
-) -> None:
-    seen: list[tuple[str, bytes]] = []
-
+def _accept(seen: list[httpx.Request]) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append((str(request.url), request.read()))
+        request.read()
+        seen.append(request)
         return httpx.Response(202, json={"report_id": "rep-9", "job_id": "job-1"})
 
-    report = reveal.generate(
-        jtl_file,
-        tmp_path / "out",
-        runner=_Runner(),
-        reveal_url="http://reveal.local:8000/",
-        upload_name="run-7",
-        transport=httpx.MockTransport(handler),
+    return httpx.MockTransport(handler)
+
+
+def test_the_jtl_is_uploaded_to_the_reveal_server(jtl_file: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    url = reveal.upload(
+        jtl_file, "http://reveal.local:8000/", name="run-7", transport=_accept(seen)
     )
 
-    url, body = seen[0]
-    assert url == "http://reveal.local:8000/api/uploads/upload"
+    body = seen[0].content
+    assert str(seen[0].url) == "http://reveal.local:8000/api/uploads/upload"
     assert b"run-7" in body and jtl_file.read_bytes() in body
     assert body.index(b'name="name"') < body.index(b'name="file"')
-    assert report.report_url == "http://reveal.local:8000/reports/rep-9"
+    assert "authorization" not in seen[0].headers
+    assert url == "http://reveal.local:8000/reports/rep-9"
 
 
-def test_url_credentials_are_not_copied_into_the_report_link(
-    jtl_file: Path, tmp_path: Path, native: None
-) -> None:
-    transport = httpx.MockTransport(lambda r: httpx.Response(202, json={"report_id": "x"}))
-
-    report = reveal.generate(
-        jtl_file,
-        tmp_path / "out",
-        runner=_Runner(),
-        reveal_url="https://user:s3cret@reveal.local",
-        transport=transport,
+def test_url_credentials_are_not_copied_into_the_report_link(jtl_file: Path) -> None:
+    url = reveal.upload(
+        jtl_file, "https://user:s3cret@reveal.local", name="r", transport=_accept([])
     )
 
-    assert report.report_url == "https://reveal.local/reports/x"
+    assert url == "https://reveal.local/reports/rep-9"
+
+
+TOKEN = "rvl_ab12_" + "f" * 64
+
+
+def test_the_token_is_sent_as_a_bearer_header(jtl_file: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    url = reveal.upload(
+        jtl_file, "http://reveal.local", name="r", token=TOKEN, transport=_accept(seen)
+    )
+
+    assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in url
+
+
+def test_resolve_reveal_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REVEAL_TOKEN", raising=False)
+    assert reveal.resolve_reveal_token() is None
+    monkeypatch.setenv("REVEAL_TOKEN", f" {TOKEN}\n")
+    assert reveal.resolve_reveal_token() == TOKEN
+
+
+def _upload_error(jtl_file: Path, url: str, handler: Any, **kwargs: Any) -> errors.AnalysisError:
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.upload(
+            jtl_file, url, name="r", transport=httpx.MockTransport(handler), **kwargs
+        )
+    assert excinfo.value.attempted == "upload JTL to Reveal"
+    return excinfo.value
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_auth_rejections_say_what_is_wrong_with_the_token(jtl_file: Path, status: int) -> None:
+    error = _upload_error(
+        jtl_file,
+        "http://reveal.local",
+        lambda r: httpx.Response(status, json={"detail": f"bad {TOKEN}"}),
+        token=TOKEN,
+    )
+
+    assert "token missing or lacks ingest scope" in error.failure
+    assert error.values["status"] == status
+    assert TOKEN not in str(error) + repr(error.values)
+
+
+@pytest.mark.parametrize("padding", [0, 170])
+def test_an_echoed_token_is_redacted_before_truncation(jtl_file: Path, padding: int) -> None:
+    error = _upload_error(
+        jtl_file,
+        "http://reveal.local",
+        lambda r: httpx.Response(500, text="x" * padding + r.headers["authorization"]),
+        token=TOKEN,
+    )
+
+    assert "rvl_" not in str(error) + repr(error.values)
+
+
+@pytest.mark.parametrize(
+    ("url", "token"),
+    [
+        ("http://reveal.local", "rvl_a\r\nb"),
+        ("http://reveal.local", "rvl_é"),
+        ("http://user:pw@reveal.local", TOKEN),
+    ],
+)
+def test_an_unusable_token_raises_without_echoing_it(
+    jtl_file: Path, url: str, token: str
+) -> None:
+    error = _upload_error(jtl_file, url, _refuse, token=token)
+
+    assert "REVEAL_TOKEN" in error.failure
+    assert token not in str(error) + repr(error.values)
 
 
 def _refuse(request: httpx.Request) -> httpx.Response:
@@ -368,19 +432,8 @@ def _refuse(request: httpx.Request) -> httpx.Response:
         ("reveal.local:8000", _refuse),
     ],
 )
-def test_a_failed_upload_raises(
-    jtl_file: Path, tmp_path: Path, native: None, url: str, handler: Any
-) -> None:
-    with pytest.raises(errors.AnalysisError) as excinfo:
-        reveal.generate(
-            jtl_file,
-            tmp_path / "out",
-            runner=_Runner(),
-            reveal_url=url,
-            transport=httpx.MockTransport(handler),
-        )
-
-    assert excinfo.value.attempted == "upload JTL to Reveal"
+def test_a_failed_upload_raises(jtl_file: Path, url: str, handler: Any) -> None:
+    _upload_error(jtl_file, url, handler)
 
 
 def test_an_unrunnable_reveal_binary_is_a_structured_error(

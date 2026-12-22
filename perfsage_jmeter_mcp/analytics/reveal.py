@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, NoReturn, TypeVar
 from uuid import uuid4
@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.analytics.slo import SLODefinition
 from perfsage_jmeter_mcp.env.detect import CommandRunner
 
@@ -52,6 +53,8 @@ class RevealReport:
     knee: dict[str, float] | None = None
     analysis_path: Path | None = None
     report_url: str | None = None
+    failure: IntegrationFailure | None = None
+    upload_error: IntegrationFailure | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -69,6 +72,10 @@ class RevealReport:
                 str(self.analysis_path) if self.analysis_path is not None else None
             ),
             "report_url": self.report_url,
+            "failure": self.failure.to_dict() if self.failure is not None else None,
+            "upload_error": (
+                self.upload_error.to_dict() if self.upload_error is not None else None
+            ),
         }
 
 
@@ -95,6 +102,10 @@ def resolve_reveal_bin() -> str | None:
 
 def resolve_reveal_url() -> str | None:
     return os.environ.get("REVEAL_URL", "").strip() or None
+
+
+def resolve_reveal_token() -> str | None:
+    return os.environ.get("REVEAL_TOKEN", "").strip() or None
 
 
 def _objective_flags(definitions: Sequence[SLODefinition]) -> list[str]:
@@ -317,46 +328,71 @@ def _analyze(
     return report
 
 
-def _upload(
+def upload(
     jtl: Path,
     reveal_url: str,
     *,
     name: str,
-    transport: httpx.BaseTransport | None,
+    token: str | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> str:
-    """Upload *jtl* to a Reveal server and return the report's web URL."""
+    """Upload *jtl* to a Reveal server and return the report's web URL.
 
-    def _failed(failure: str) -> errors.AnalysisError:
+    *token* is sent as a bearer credential and never appears in errors or the URL.
+    """
+    host = "<invalid REVEAL_URL>"
+
+    def _redact(text: str) -> str:
+        return text.replace(token, "[REDACTED]") if token else text
+
+    def _failed(failure: str, **extra: int) -> errors.AnalysisError:
         return errors.AnalysisError(
             attempted="upload JTL to Reveal",
             failure=failure,
-            values={"host": host, "jtl": str(jtl)},
+            values={"host": host, "jtl": str(jtl), **extra},
         )
 
-    host = "<invalid REVEAL_URL>"
+    def _excerpt(text: str) -> str:
+        return _redact(text)[:_EXCERPT_CHARS]
+
     try:
         base = httpx.URL(reveal_url.rstrip("/"))
         if base.scheme not in ("http", "https") or not base.host:
             raise _failed("REVEAL_URL must be an http(s) URL")
         host = base.host
+        headers: dict[str, str] = {}
+        if token is not None:
+            if not (token.isascii() and token.isprintable() and " " not in token):
+                raise _failed("REVEAL_TOKEN contains characters a token cannot have")
+            if base.userinfo:
+                raise _failed("use either REVEAL_TOKEN or credentials in REVEAL_URL, not both")
+            headers["Authorization"] = f"Bearer {token}"
         with (
             httpx.Client(timeout=_UPLOAD_TIMEOUT_SECONDS, transport=transport) as client,
             jtl.open("rb") as handle,
         ):
             response = client.post(
                 f"{base}/api/uploads/upload",
+                headers=headers,
                 data={"name": name},
                 files={"file": (jtl.name, handle, "text/csv")},
             )
     except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
-        raise _failed(str(exc) or type(exc).__name__) from exc
+        raise _failed(_redact(str(exc) or type(exc).__name__)) from None
 
+    status = response.status_code
+    if status in (401, 403):
+        raise _failed(
+            f"HTTP {status}: token missing or lacks ingest scope "
+            "(set REVEAL_TOKEN to an API token with the ingest scope)",
+            status=status,
+        )
     if not response.is_success:
-        raise _failed(f"HTTP {response.status_code}: {response.text[:_EXCERPT_CHARS]}")
+        raise _failed(f"HTTP {status}: {_excerpt(response.text)}", status=status)
     try:
         report_id = response.json()["report_id"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise _failed(f"response has no report_id: {response.text[:_EXCERPT_CHARS]}") from exc
+    except (ValueError, KeyError, TypeError):
+        raise _failed(f"response has no report_id: {_excerpt(response.text)}") from None
     return f"{base.copy_with(userinfo=b'')}".rstrip("/") + f"/reports/{report_id}"
 
 
@@ -366,11 +402,8 @@ def generate(
     *,
     runner: CommandRunner,
     slo_definitions: Sequence[SLODefinition] = (),
-    reveal_url: str | None = None,
-    upload_name: str | None = None,
-    transport: httpx.BaseTransport | None = None,
 ) -> RevealReport:
-    """Analyse *jtl* locally with Reveal and, given *reveal_url*, upload it too."""
+    """Analyse *jtl* locally with Reveal."""
     if not jtl.is_file():
         raise errors.AnalysisError(
             attempted="analyse JTL with Reveal",
@@ -378,10 +411,4 @@ def generate(
             values={"jtl": str(jtl)},
         )
     output_dir.mkdir(parents=True, exist_ok=True)
-    report = _analyze(
-        jtl, output_dir, runner=runner, flags=_objective_flags(slo_definitions)
-    )
-    if reveal_url is None:
-        return report
-    report_url = _upload(jtl, reveal_url, name=upload_name or jtl.name, transport=transport)
-    return replace(report, report_url=report_url)
+    return _analyze(jtl, output_dir, runner=runner, flags=_objective_flags(slo_definitions))

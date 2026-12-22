@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
+from perfsage_jmeter_mcp import errors
 from perfsage_jmeter_mcp.analytics import bottlenecks, jtl, report, reveal, signalpilot, slo
+from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 
 JTL_FIXTURE = Path(__file__).parent / "fixtures" / "sample_results.jtl"
 SLO_FIXTURE = Path(__file__).parent / "fixtures" / "slo.properties"
@@ -272,3 +275,70 @@ def test_an_unavailable_reveal_is_explained() -> None:
 
     assert "Unavailable: install reveal" in report.render_markdown(built)
     assert "Unavailable: install reveal" in report.render_html(built)
+
+
+def _failure(attempted: str) -> IntegrationFailure:
+    return IntegrationFailure.from_error(
+        errors.AnalysisError(attempted=attempted, failure="boom <x>", values={"exit_code": 1})
+    )
+
+
+def test_failed_integrations_are_flagged_next_to_the_verdict() -> None:
+    kubernetes = signalpilot.SignalPilotReport(
+        available=False,
+        namespace="shop",
+        window_start_ms=1,
+        window_end_ms=2,
+        findings=(),
+        detail="",
+        failure=_failure("correlate with SignalPilot"),
+    )
+    summary = reveal.RevealReport(
+        available=False, detail="install reveal", upload_error=_failure("upload JTL to Reveal")
+    )
+
+    built = _report(kubernetes=kubernetes, reveal=summary)
+    markdown = report.render_markdown(built)
+    page = report.render_html(built)
+    head = markdown.split("## Metrics")[0]
+
+    assert "Integrations FAILED: SignalPilot, Reveal upload" in head
+    assert "Integrations FAILED: SignalPilot, Reveal upload" in page.split("<main>")[0]
+    assert "FAILED: correlate with SignalPilot: boom <x> (exit_code=1)" in markdown
+    assert "FAILED: correlate with SignalPilot: boom &lt;x&gt; (exit_code=1)" in page
+    assert "Upload FAILED: upload JTL to Reveal" in markdown and "install reveal" in markdown
+    assert [item["integration"] for item in built.to_dict()["integration_failures"]] == [
+        "SignalPilot",
+        "Reveal upload",
+    ]
+    assert built.to_dict()["reveal"]["upload_error"]["values"] == {"exit_code": 1}
+
+
+def test_a_failed_reveal_analysis_is_not_shown_as_not_installed() -> None:
+    built = _report(
+        reveal=reveal.RevealReport(
+            available=False, detail="", failure=_failure("analyse JTL with Reveal")
+        )
+    )
+    markdown = report.render_markdown(built)
+
+    assert "FAILED: analyse JTL with Reveal" in markdown
+    assert "Unavailable" not in markdown
+
+
+def test_a_degraded_analysis_without_findings_is_reported_as_incomplete() -> None:
+    kubernetes = dataclasses.replace(
+        _kubernetes_report(),
+        findings=(),
+        source_coverage=(
+            signalpilot.SourceCoverage(source="prometheus", status="failed", detail="503"),
+        ),
+    )
+
+    built = _report(kubernetes=kubernetes)
+
+    for rendered in (report.render_markdown(built), report.render_html(built)):
+        assert "No Kubernetes findings" not in rendered
+        assert "Analysis incomplete" in rendered
+        assert "Collection errors: loki: refused" in rendered
+        assert "Failed sources: prometheus (503)" in rendered

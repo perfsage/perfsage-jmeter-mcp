@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from perfsage_jmeter_mcp import config
+from perfsage_jmeter_mcp import config, errors
 from perfsage_jmeter_mcp.analytics import jtl, reveal, slo
 from perfsage_jmeter_mcp.env import detect, provision
 from perfsage_jmeter_mcp.runner import executor
@@ -706,19 +706,40 @@ async def test_correlate_with_signalpilot_passes_context_deployment_and_run_id(
     assert calls[0][-4:] == ["--deployment", "api", "--run-id", "r1"]
 
 
+def _record_run(tmp_path: Path) -> None:
+    RunStore(config.PerfSagePaths.for_root(tmp_path)).record(
+        "r1",
+        {
+            "results_path": str(JTL),
+            "window_start_ms": 1735689600000,
+            "window_end_ms": 1735689660000,
+        },
+    )
+
+
+def _local_reveal(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
+    return reveal.RevealReport(available=False, detail="not installed")
+
+
 @pytest.mark.anyio
-async def test_compile_report_passes_slos_and_reveal_url_to_reveal(
+async def test_compile_report_passes_slos_url_and_token_to_reveal(
     server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    RunStore(config.PerfSagePaths.for_root(tmp_path)).record("r1", {"results_path": str(JTL)})
+    _record_run(tmp_path)
     seen: dict[str, object] = {}
 
     def fake_generate(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
         seen.update(kwargs, path=path)
-        return reveal.RevealReport(available=False, detail="not installed")
+        return _local_reveal(path, output_dir)
+
+    def fake_upload(path: Path, url: str, **kwargs: object) -> str:
+        seen.update(kwargs, url=url)
+        return "http://reveal.local/reports/x"
 
     monkeypatch.setattr(reveal, "generate", fake_generate)
+    monkeypatch.setattr(reveal, "upload", fake_upload)
     monkeypatch.setenv("REVEAL_URL", "http://reveal.local")
+    monkeypatch.setenv("REVEAL_TOKEN", "rvl_secret")
 
     payload = await _call(
         server, "compile_report", {"run_id": "r1", "use_reveal": True, "slo_path": str(SLO)}
@@ -726,6 +747,96 @@ async def test_compile_report_passes_slos_and_reveal_url_to_reveal(
 
     assert payload["ok"] is True, payload
     assert seen["path"] == JTL
-    assert seen["reveal_url"] == "http://reveal.local"
-    assert seen["upload_name"] == "r1"
     assert seen["slo_definitions"] == slo.load_slo_properties(SLO)
+    assert (seen["url"], seen["name"], seen["token"]) == (
+        "http://reveal.local",
+        "r1",
+        "rvl_secret",
+    )
+    assert payload["report"]["reveal"]["report_url"] == "http://reveal.local/reports/x"
+    assert payload["integration_failures"] == []
+    written = "".join(Path(path).read_text() for path in payload["paths"].values())
+    assert "rvl_secret" not in written + json.dumps(payload)
+
+
+def _failing_signalpilot(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_make_runner(timeout: int = 30, env: object = None) -> detect.CommandRunner:
+        return lambda argv: (1, "", "none was reachable at SIGNALPILOT_PROMETHEUS_URL")
+
+    monkeypatch.setattr(detect, "make_runner", fake_make_runner)
+
+
+@pytest.mark.anyio
+async def test_compile_report_survives_a_signalpilot_failure(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_run(tmp_path)
+    _failing_signalpilot(monkeypatch)
+
+    payload = await _call(
+        server, "compile_report", {"run_id": "r1", "namespace": "shop", "slo_path": str(SLO)}
+    )
+
+    assert payload["ok"] is True, payload
+    assert payload["verdict"].startswith("FAIL")
+    assert payload["report"]["slo"]["results"]
+    assert payload["report"]["summary"]["overall"]["count"] > 0
+    failure = payload["report"]["kubernetes"]["failure"]
+    assert failure["attempted"] == "correlate with SignalPilot"
+    assert "SIGNALPILOT_PROMETHEUS_URL" in failure["failure"]
+    assert failure["values"]["exit_code"] == 1
+    assert payload["integration_failures"][0]["integration"] == "SignalPilot"
+    for path in payload["paths"].values():
+        assert "SIGNALPILOT_PROMETHEUS_URL" in Path(path).read_text()
+
+    standalone = await _call(
+        server, "correlate_with_signalpilot", {"run_id": "r1", "namespace": "shop"}
+    )
+    assert standalone["ok"] is False
+    assert standalone["error"]["type"] == "AnalysisError"
+
+
+@pytest.mark.anyio
+async def test_compile_report_keeps_the_local_summary_when_the_upload_fails(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_run(tmp_path)
+
+    def fake_upload(path: Path, url: str, **kwargs: object) -> str:
+        raise errors.AnalysisError(
+            attempted="upload JTL to Reveal",
+            failure="connection refused",
+            values={"host": "reveal.local"},
+        )
+
+    monkeypatch.setattr(reveal, "generate", _local_reveal)
+    monkeypatch.setattr(reveal, "upload", fake_upload)
+    monkeypatch.setenv("REVEAL_URL", "http://reveal.local")
+
+    payload = await _call(server, "compile_report", {"run_id": "r1", "use_reveal": True})
+
+    assert payload["ok"] is True, payload
+    summary = payload["report"]["reveal"]
+    assert summary["detail"] == "not installed"
+    assert summary["failure"] is None
+    assert summary["upload_error"]["failure"] == "connection refused"
+    assert payload["integration_failures"][0]["integration"] == "Reveal upload"
+    assert "Upload FAILED" in Path(payload["paths"]["markdown"]).read_text()
+
+
+@pytest.mark.anyio
+async def test_compile_report_survives_a_reveal_analysis_failure(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_run(tmp_path)
+
+    def fake_generate(path: Path, output_dir: Path, **kwargs: object) -> reveal.RevealReport:
+        raise errors.AnalysisError(attempted="analyse JTL with Reveal", failure="no rows")
+
+    monkeypatch.setattr(reveal, "generate", fake_generate)
+    monkeypatch.delenv("REVEAL_URL", raising=False)
+
+    payload = await _call(server, "compile_report", {"run_id": "r1", "use_reveal": True})
+
+    assert payload["ok"] is True, payload
+    assert payload["report"]["reveal"]["failure"]["failure"] == "no rows"

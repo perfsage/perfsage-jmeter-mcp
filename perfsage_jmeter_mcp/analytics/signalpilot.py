@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, NoReturn, TypeVar
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.env.detect import CommandRunner
 
 _SIGNALPILOT_REPO = "https://github.com/perfsage/signalpilot"
@@ -98,6 +99,7 @@ class SignalPilotReport:
     source_coverage: tuple[SourceCoverage, ...] = ()
     degraded: bool = False
     collection_errors: tuple[str, ...] = ()
+    failure: IntegrationFailure | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +117,7 @@ class SignalPilotReport:
             "source_coverage": [asdict(item) for item in self.source_coverage],
             "degraded": self.degraded,
             "collection_errors": list(self.collection_errors),
+            "failure": self.failure.to_dict() if self.failure is not None else None,
         }
 
 

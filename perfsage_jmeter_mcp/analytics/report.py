@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from perfsage_jmeter_mcp.analytics.bottlenecks import Finding
+from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.analytics.jtl import Metrics, ResultSummary
 from perfsage_jmeter_mcp.analytics.reveal import RevealReport
 from perfsage_jmeter_mcp.analytics.signalpilot import (
@@ -29,6 +30,16 @@ class PerformanceReport:
     discovery: DiscoveryOutcome | None
     verdict: str
 
+    @property
+    def integration_failures(self) -> tuple[tuple[str, IntegrationFailure], ...]:
+        """Optional integrations that failed; the verdict does not include them."""
+        candidates = (
+            ("SignalPilot", self.kubernetes.failure if self.kubernetes else None),
+            ("Reveal analysis", self.reveal.failure if self.reveal else None),
+            ("Reveal upload", self.reveal.upload_error if self.reveal else None),
+        )
+        return tuple((name, failure) for name, failure in candidates if failure is not None)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
@@ -43,6 +54,10 @@ class PerformanceReport:
                 self.discovery.to_dict() if self.discovery is not None else None
             ),
             "verdict": self.verdict,
+            "integration_failures": [
+                {"integration": name, **failure.to_dict()}
+                for name, failure in self.integration_failures
+            ],
         }
 
 
@@ -122,6 +137,29 @@ def _recommended_next_step(report: PerformanceReport) -> str:
     return "Keep this plan as a baseline; re-run after the next code or config change."
 
 
+def _failures_flag(report: PerformanceReport) -> str | None:
+    names = ", ".join(name for name, _ in report.integration_failures)
+    if not names:
+        return None
+    return f"Integrations FAILED: {names} (the verdict does not include them)"
+
+
+def _no_findings_line(kubernetes: SignalPilotReport) -> str:
+    if not kubernetes.degraded:
+        return "No Kubernetes findings in the test window."
+    failed = ", ".join(
+        f"{item.source} ({item.detail})" if item.detail else item.source
+        for item in kubernetes.source_coverage
+        if item.status == "failed"
+    )
+    return (
+        "Analysis incomplete: SignalPilot was degraded and reported no findings, so "
+        "problems cannot be ruled out. "
+        f"Collection errors: {'; '.join(kubernetes.collection_errors) or 'none listed'}. "
+        f"Failed sources: {failed or 'none listed'}."
+    )
+
+
 def _regression_line(item: Regression) -> str:
     change = "n/a" if item.pct_change is None else f"{item.pct_change:+.1%}"
     z_score = "n/a" if item.z_score is None else _fmt(item.z_score)
@@ -167,7 +205,9 @@ def _kubernetes_finding_text(finding: KubernetesFinding) -> str:
 def _reveal_lines(summary: RevealReport) -> list[str]:
     """Reveal section body shared by Markdown and HTML."""
     lines: list[str] = []
-    if not summary.available:
+    if summary.failure is not None:
+        lines.append(f"FAILED: {summary.failure.describe()}")
+    elif not summary.available:
         lines.append(f"Unavailable: {summary.detail}")
     else:
         config = summary.slo_config
@@ -197,6 +237,8 @@ def _reveal_lines(summary: RevealReport) -> list[str]:
                 f"at p90 {_fmt(summary.knee['knee_p90_ms'])} ms"
             )
         lines.append(f"Raw analysis: {summary.analysis_path}")
+    if summary.upload_error is not None:
+        lines.append(f"Upload FAILED: {summary.upload_error.describe()}")
     if summary.report_url is not None:
         lines.append(f"Report: {summary.report_url}")
     return lines
@@ -208,12 +250,17 @@ def render_markdown(report: PerformanceReport) -> str:
         "",
         report.verdict,
         "",
+    ]
+    flag = _failures_flag(report)
+    if flag is not None:
+        lines.extend([f"**{flag}**", ""])
+    lines.extend([
         "## Metrics",
         "",
         "| Label | Samples | Avg (ms) | p50 | p90 | p95 | p99 | Error rate | Throughput (req/s) |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         _metrics_row(report.summary.overall),
-    ]
+    ])
     for metrics in report.summary.by_label:
         lines.append(_metrics_row(metrics))
 
@@ -240,11 +287,13 @@ def render_markdown(report: PerformanceReport) -> str:
     lines.extend(["", "## Kubernetes Findings", ""])
     if report.kubernetes is None:
         lines.append("- No Kubernetes correlation was performed.")
+    elif report.kubernetes.failure is not None:
+        lines.append(f"- FAILED: {report.kubernetes.failure.describe()}")
     elif not report.kubernetes.available:
         lines.append(f"- Unavailable: {report.kubernetes.detail}")
     else:
         if not report.kubernetes.findings:
-            lines.append("- No Kubernetes findings in the test window.")
+            lines.append(f"- {_no_findings_line(report.kubernetes)}")
         for k8s_finding in report.kubernetes.findings:
             lines.append(
                 f"- **{k8s_finding.title}** — {_kubernetes_finding_text(k8s_finding)}"
@@ -338,6 +387,8 @@ def render_html(report: PerformanceReport) -> str:
 
     if report.kubernetes is None:
         k8s_html = "<p>No Kubernetes correlation was performed.</p>"
+    elif report.kubernetes.failure is not None:
+        k8s_html = f"<p>FAILED: {html.escape(report.kubernetes.failure.describe())}</p>"
     elif not report.kubernetes.available:
         k8s_html = f"<p>Unavailable: {html.escape(report.kubernetes.detail)}</p>"
     else:
@@ -347,7 +398,7 @@ def render_html(report: PerformanceReport) -> str:
             f"{html.escape(_kubernetes_finding_text(finding))}"
             "</li>"
             for finding in report.kubernetes.findings
-        ] or ["<li>No Kubernetes findings in the test window.</li>"]
+        ] or [f"<li>{html.escape(_no_findings_line(report.kubernetes))}</li>"]
         k8s_items.extend(
             f"<li>{html.escape(line)}</li>"
             for line in _kubernetes_context_lines(report.kubernetes)
@@ -363,6 +414,11 @@ def render_html(report: PerformanceReport) -> str:
             f"<section>\n    <h2>Reveal Analysis</h2>\n    <ul>\n{reveal_items}\n</ul>\n"
             "  </section>"
         )
+
+    flag = _failures_flag(report)
+    failures_banner = (
+        "" if flag is None else f'<div class="banner warn">{html.escape(flag)}</div>'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -447,6 +503,7 @@ td {{
 <header>
   <h1>Performance Report — {html.escape(report.run_id)}</h1>
   <div class="banner {verdict_class}">{html.escape(report.verdict)}</div>
+  {failures_banner}
 </header>
 <main>
   <section>
