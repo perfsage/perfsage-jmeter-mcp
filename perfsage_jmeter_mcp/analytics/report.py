@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from perfsage_jmeter_mcp.analytics.signalpilot import (
     KubernetesFinding,
     Regression,
     SignalPilotReport,
+    incomplete_analysis_note,
 )
 from perfsage_jmeter_mcp.analytics.slo import SLOVerdict
 from perfsage_jmeter_mcp.runner.adaptive import DiscoveryOutcome
@@ -147,17 +149,12 @@ def _failures_flag(report: PerformanceReport) -> str | None:
 def _no_findings_line(kubernetes: SignalPilotReport) -> str:
     if not kubernetes.degraded:
         return "No Kubernetes findings in the test window."
-    failed = ", ".join(
-        f"{item.source} ({item.detail})" if item.detail else item.source
-        for item in kubernetes.source_coverage
-        if item.status == "failed"
-    )
-    return (
-        "Analysis incomplete: SignalPilot was degraded and reported no findings, so "
-        "problems cannot be ruled out. "
-        f"Collection errors: {'; '.join(kubernetes.collection_errors) or 'none listed'}. "
-        f"Failed sources: {failed or 'none listed'}."
-    )
+    return incomplete_analysis_note(kubernetes)
+
+
+def _markdown_code(text: str) -> str:
+    """Inline code that third-party text cannot break out of."""
+    return "`" + " ".join(text.replace("`", "'").split()) + "`"
 
 
 def _regression_line(item: Regression) -> str:
@@ -202,11 +199,13 @@ def _kubernetes_finding_text(finding: KubernetesFinding) -> str:
     return text
 
 
-def _reveal_lines(summary: RevealReport) -> list[str]:
-    """Reveal section body shared by Markdown and HTML."""
+def _reveal_lines(
+    summary: RevealReport, quote: Callable[[str], str] = str
+) -> list[str]:
+    """Reveal section body shared by Markdown and HTML; *quote* wraps failure text."""
     lines: list[str] = []
     if summary.failure is not None:
-        lines.append(f"FAILED: {summary.failure.describe()}")
+        lines.append(f"FAILED: {quote(summary.failure.describe())}")
     elif not summary.available:
         lines.append(f"Unavailable: {summary.detail}")
     else:
@@ -238,7 +237,7 @@ def _reveal_lines(summary: RevealReport) -> list[str]:
             )
         lines.append(f"Raw analysis: {summary.analysis_path}")
     if summary.upload_error is not None:
-        lines.append(f"Upload FAILED: {summary.upload_error.describe()}")
+        lines.append(f"Upload FAILED: {quote(summary.upload_error.describe())}")
     if summary.report_url is not None:
         lines.append(f"Report: {summary.report_url}")
     return lines
@@ -288,7 +287,7 @@ def render_markdown(report: PerformanceReport) -> str:
     if report.kubernetes is None:
         lines.append("- No Kubernetes correlation was performed.")
     elif report.kubernetes.failure is not None:
-        lines.append(f"- FAILED: {report.kubernetes.failure.describe()}")
+        lines.append(f"- FAILED: {_markdown_code(report.kubernetes.failure.describe())}")
     elif not report.kubernetes.available:
         lines.append(f"- Unavailable: {report.kubernetes.detail}")
     else:
@@ -302,7 +301,7 @@ def render_markdown(report: PerformanceReport) -> str:
 
     if report.reveal is not None:
         lines.extend(["", "## Reveal Analysis", ""])
-        lines.extend(f"- {line}" for line in _reveal_lines(report.reveal))
+        lines.extend(f"- {line}" for line in _reveal_lines(report.reveal, _markdown_code))
 
     if report.discovery is not None:
         lines.extend(

@@ -3,15 +3,15 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shutil
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.excerpt import sanitized_excerpt, strip_ansi
 from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.env.detect import CommandRunner
 
@@ -20,7 +20,6 @@ _SCHEMA_PREFIX = "perfsage.signalpilot.analysis/1."
 _UPGRADE_HINT = "SignalPilot >= 1.1 required, upgrade with pip install -U perfsage-signalpilot"
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
 _COVERAGE_STATUSES = ("ok", "partial", "skipped", "failed")
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 _EXCERPT_CHARS = 200
 
 _T = TypeVar("_T")
@@ -393,7 +392,7 @@ def parse_signalpilot_json(
         )
 
     analysis: dict[str, Any] = _get(envelope, "analysis", dict, "envelope")
-    return SignalPilotReport(
+    report = SignalPilotReport(
         available=True,
         namespace=namespace,
         window_start_ms=window_start_ms,
@@ -422,13 +421,31 @@ def parse_signalpilot_json(
         degraded=_get(analysis, "degraded", bool, "analysis"),
         collection_errors=_get_strings(analysis, "collection_errors", "analysis"),
     )
+    if report.degraded and not report.findings:
+        return replace(report, detail=incomplete_analysis_note(report))
+    return report
+
+
+def incomplete_analysis_note(report: SignalPilotReport) -> str:
+    """Why a degraded analysis without findings must not be read as a clean result."""
+    failed = ", ".join(
+        f"{item.source} ({item.detail})" if item.detail else item.source
+        for item in report.source_coverage
+        if item.status == "failed"
+    )
+    return (
+        "Analysis incomplete: SignalPilot was degraded and reported no findings, so "
+        "problems cannot be ruled out. "
+        f"Collection errors: {'; '.join(report.collection_errors) or 'none listed'}. "
+        f"Failed sources: {failed or 'none listed'}."
+    )
 
 
 def _failure_reason(code: int, stderr: str) -> str:
-    reason = _ANSI_ESCAPE.sub("", stderr).strip()
+    if code == 2 and "no such option" in strip_ansi(stderr).lower():
+        return _UPGRADE_HINT
+    reason = sanitized_excerpt(stderr)
     if code == 2:
-        if "no such option" in reason.lower():
-            return _UPGRADE_HINT
         return f"usage error: {reason}"
     return reason or f"signalpilot exited with code {code}"
 
@@ -472,7 +489,7 @@ def correlate(
     if code == 126:
         raise errors.AnalysisError(
             attempted="correlate with SignalPilot",
-            failure=f"command could not be executed: {stderr.strip()}",
+            failure=f"command could not be executed: {sanitized_excerpt(stderr)}",
             values={"exit_code": code, "binary": argv[0]},
         )
 
@@ -480,7 +497,7 @@ def correlate(
         raise errors.AnalysisError(
             attempted="correlate with SignalPilot",
             failure=_failure_reason(code, stderr),
-            values={"exit_code": code, "stderr": stderr},
+            values={"exit_code": code},
         )
 
     return parse_signalpilot_json(

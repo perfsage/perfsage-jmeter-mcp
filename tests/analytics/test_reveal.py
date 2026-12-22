@@ -107,8 +107,10 @@ def test_docker_mount_carries_drive_letters_and_colons(path: PurePath) -> None:
     assert f"type=bind,source={path},target=/data/results.jtl,readonly" in argv
 
 
-@pytest.mark.parametrize("path", ["/runs/a,b/results.jtl", "/runs/results,1.jtl"])
-def test_docker_mount_rejects_commas(path: str) -> None:
+@pytest.mark.parametrize(
+    "path", ["/runs/a,b/results.jtl", "/runs/results,1.jtl", '/runs/a"b/results.jtl']
+)
+def test_docker_mount_rejects_commas_and_quotes(path: str) -> None:
     with pytest.raises(errors.AnalysisError) as excinfo:
         reveal.build_docker_argv(PurePosixPath(path), name="n")
 
@@ -447,3 +449,67 @@ def test_an_unrunnable_reveal_binary_is_a_structured_error(
     assert excinfo.value.failure.startswith("command could not be executed")
     assert excinfo.value.values["binary"] == str(tmp_path)
     assert excinfo.value.values["exit_code"] == 126
+
+
+def test_reveal_stderr_is_reported_once_sanitised(
+    jtl_file: Path, tmp_path: Path, native: None
+) -> None:
+    stderr = "\x1b[31mmarker password=s3cr3tvalue\x1b[0m " + "x" * 10_000
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=_Runner(1, "", stderr))
+
+    message = str(excinfo.value)
+    assert message.count("marker") == 1
+    assert "s3cr3tvalue" not in message and "\x1b" not in message
+    assert len(message) < 2_300
+    assert "stderr" not in excinfo.value.values
+
+
+def test_an_unavailable_detail_is_sanitised(
+    jtl_file: Path, tmp_path: Path, no_binary: None
+) -> None:
+    runner = _Runner(125, "", "pull failed\nhttps://u:s3cr3tvalue@registry.local denied")
+
+    detail = reveal.generate(jtl_file, tmp_path / "out", runner=runner).detail
+
+    assert "s3cr3tvalue" not in detail and "\n" not in detail
+
+
+@pytest.mark.parametrize("blocked", ["out", "out/analysis.json"])
+def test_an_unwritable_output_path_is_a_structured_error(
+    jtl_file: Path, tmp_path: Path, native: None, blocked: str
+) -> None:
+    target = tmp_path / blocked
+    if blocked == "out":
+        target.write_text("a file where the directory goes")
+    else:
+        target.mkdir(parents=True)
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=_Runner())
+
+    assert excinfo.value.values["path"] == str(target)
+
+
+def test_non_numeric_extra_config_keys_are_ignored(
+    jtl_file: Path, tmp_path: Path, native: None
+) -> None:
+    analysis = copy.deepcopy(ANALYSIS)
+    analysis["config"].update(percentile_method="hdr", strict=True)
+
+    report = reveal.generate(
+        jtl_file, tmp_path / "out", runner=_Runner(stdout=json.dumps(analysis))
+    )
+
+    assert report.slo_config == ANALYSIS["config"]
+
+
+def test_a_non_numeric_objective_raises(jtl_file: Path, tmp_path: Path, native: None) -> None:
+    analysis = copy.deepcopy(ANALYSIS)
+    analysis["config"]["p99_ms"] = "500"
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        reveal.generate(jtl_file, tmp_path / "out", runner=_Runner(stdout=json.dumps(analysis)))
+
+    assert excinfo.value.values["field"] == "analysis.config.p99_ms"

@@ -304,9 +304,9 @@ def test_failed_integrations_are_flagged_next_to_the_verdict() -> None:
 
     assert "Integrations FAILED: SignalPilot, Reveal upload" in head
     assert "Integrations FAILED: SignalPilot, Reveal upload" in page.split("<main>")[0]
-    assert "FAILED: correlate with SignalPilot: boom <x> (exit_code=1)" in markdown
+    assert "FAILED: `correlate with SignalPilot: boom <x> (exit_code=1)`" in markdown
     assert "FAILED: correlate with SignalPilot: boom &lt;x&gt; (exit_code=1)" in page
-    assert "Upload FAILED: upload JTL to Reveal" in markdown and "install reveal" in markdown
+    assert "Upload FAILED: `upload JTL to Reveal" in markdown and "install reveal" in markdown
     assert [item["integration"] for item in built.to_dict()["integration_failures"]] == [
         "SignalPilot",
         "Reveal upload",
@@ -322,7 +322,7 @@ def test_a_failed_reveal_analysis_is_not_shown_as_not_installed() -> None:
     )
     markdown = report.render_markdown(built)
 
-    assert "FAILED: analyse JTL with Reveal" in markdown
+    assert "FAILED: `analyse JTL with Reveal" in markdown
     assert "Unavailable" not in markdown
 
 
@@ -342,3 +342,21 @@ def test_a_degraded_analysis_without_findings_is_reported_as_incomplete() -> Non
         assert "Analysis incomplete" in rendered
         assert "Collection errors: loki: refused" in rendered
         assert "Failed sources: prometheus (503)" in rendered
+
+
+def test_failure_text_cannot_break_out_of_markdown_code() -> None:
+    hostile = IntegrationFailure(
+        attempted="analyse", failure="a ` b\n# heading [x](http://evil)", values={}
+    )
+    built = _report(
+        reveal=reveal.RevealReport(
+            available=False, detail="", failure=hostile, upload_error=hostile
+        )
+    )
+
+    markdown = report.render_markdown(built)
+
+    quoted = "`analyse: a ' b # heading [x](http://evil)`"
+    assert f"- FAILED: {quoted}" in markdown
+    assert f"- Upload FAILED: {quoted}" in markdown
+    assert "`analyse" not in report.render_html(built)

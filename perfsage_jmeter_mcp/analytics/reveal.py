@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 
 from perfsage_jmeter_mcp import errors
+from perfsage_jmeter_mcp.analytics.excerpt import sanitized_excerpt
 from perfsage_jmeter_mcp.analytics.failure import IntegrationFailure
 from perfsage_jmeter_mcp.analytics.slo import SLODefinition
 from perfsage_jmeter_mcp.env.detect import CommandRunner
@@ -143,10 +144,10 @@ def build_docker_argv(jtl: PurePath, flags: Sequence[str] = (), *, name: str) ->
     ``--mount`` (unlike ``-v``) carries drive letters and colons, but is comma-separated.
     """
     source = str(jtl)
-    if "," in source:
+    if "," in source or '"' in source:
         raise errors.AnalysisError(
             attempted="mount JTL into the Reveal container",
-            failure="docker --mount cannot carry a path containing ','",
+            failure="docker --mount cannot carry a path containing ',' or '\"'",
             values={"jtl": source},
         )
     target = f"/data/{jtl.name}"
@@ -175,7 +176,7 @@ def _remove_timed_out_container(
     code, _, stderr = runner(["docker", "rm", "-f", name])
     values: dict[str, Any] = {"exit_code": 124, "container": name, "container_removed": code == 0}
     if code != 0:
-        values["remove_stderr"] = stderr.strip()
+        values["remove_stderr"] = sanitized_excerpt(stderr)
     raise errors.AnalysisError(
         attempted="analyse JTL with Reveal in Docker",
         failure=reason or "docker run timed out",
@@ -256,8 +257,12 @@ def _summarise(
         verdict=verdict,
         slo_pass=slo_pass,
         slo_config={
-            key: _number(config, key, "analysis.config")
-            for key in (*_REQUIRED_OBJECTIVES, *config)
+            **{
+                key: value
+                for key, value in config.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            },
+            **{key: _number(config, key, "analysis.config") for key in _REQUIRED_OBJECTIVES},
         },
         breached_labels=tuple(breached),
         kpis={
@@ -277,6 +282,14 @@ def _unavailable(reason: str) -> RevealReport:
     )
 
 
+def _write_failed(attempted: str, path: Path, error: OSError) -> errors.AnalysisError:
+    return errors.AnalysisError(
+        attempted=attempted,
+        failure=error.strerror or type(error).__name__,
+        values={"path": str(path)},
+    )
+
+
 def _analyze(
     jtl: Path,
     output_dir: Path,
@@ -293,7 +306,7 @@ def _analyze(
         engine = "native"
         argv = build_native_argv(binary, jtl, output_dir, flags)
     code, stdout, stderr = runner(argv)
-    reason = stderr.strip()
+    reason = " ".join(sanitized_excerpt(stderr).split())
 
     if engine == "docker":
         if code == 124:
@@ -318,13 +331,16 @@ def _analyze(
         raise errors.AnalysisError(
             attempted="analyse JTL with Reveal",
             failure=reason or f"reveal exited with code {code}",
-            values={"exit_code": code, "command": argv[0], "stderr": stderr},
+            values={"exit_code": code, "command": argv[0]},
         )
 
     analysis = _parse_analysis(stdout)
     analysis_path = output_dir / "analysis.json"
     report = _summarise(analysis, engine=engine, analysis_path=analysis_path)
-    analysis_path.write_text(stdout, encoding="utf-8")
+    try:
+        analysis_path.write_text(stdout, encoding="utf-8")
+    except OSError as exc:
+        raise _write_failed("write the Reveal analysis", analysis_path, exc) from exc
     return report
 
 
@@ -410,5 +426,8 @@ def generate(
             failure="JTL file does not exist",
             values={"jtl": str(jtl)},
         )
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _write_failed("create the Reveal output directory", output_dir, exc) from exc
     return _analyze(jtl, output_dir, runner=runner, flags=_objective_flags(slo_definitions))

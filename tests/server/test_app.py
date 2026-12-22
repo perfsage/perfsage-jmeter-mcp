@@ -840,3 +840,20 @@ async def test_compile_report_survives_a_reveal_analysis_failure(
 
     assert payload["ok"] is True, payload
     assert payload["report"]["reveal"]["failure"]["failure"] == "no rows"
+
+
+@pytest.mark.anyio
+async def test_compile_report_survives_a_file_in_place_of_the_reveal_dir(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_run(tmp_path)
+    blocked = tmp_path / "runs" / "r1" / "report" / "reveal"
+    blocked.parent.mkdir(parents=True)
+    blocked.write_text("not a directory")
+    monkeypatch.delenv("REVEAL_URL", raising=False)
+
+    payload = await _call(server, "compile_report", {"run_id": "r1", "use_reveal": True})
+
+    assert payload["ok"] is True, payload
+    assert payload["report"]["reveal"]["failure"]["values"]["path"] == str(blocked)
+    assert payload["integration_failures"][0]["integration"] == "Reveal analysis"

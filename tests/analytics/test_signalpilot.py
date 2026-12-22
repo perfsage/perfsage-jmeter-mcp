@@ -310,3 +310,33 @@ def test_an_unrunnable_binary_is_a_structured_error(monkeypatch: pytest.MonkeyPa
     assert "Permission denied" in excinfo.value.failure
     assert excinfo.value.values["binary"] == "/opt/broken/signalpilot"
     assert excinfo.value.values["exit_code"] == 126
+
+
+@pytest.mark.parametrize("code", [1, 2, 126])
+def test_stderr_is_reported_once_sanitised(code: int) -> None:
+    stderr = "\x1b[31mmarker token=s3cr3tvalue\x1b[0m " + "x" * 10_000
+
+    with pytest.raises(errors.AnalysisError) as excinfo:
+        _correlate(code, stderr=stderr)
+
+    message = str(excinfo.value)
+    assert message.count("marker") == 1
+    assert "s3cr3tvalue" not in message and "\x1b" not in message
+    assert len(message) < 2_300
+    assert "stderr" not in excinfo.value.values
+
+
+def test_a_degraded_result_without_findings_says_it_is_incomplete() -> None:
+    payload = _mutated(lambda e: e["analysis"].update(findings=[]))
+
+    detail = _correlate(0, payload).detail
+
+    assert detail.startswith("Analysis incomplete")
+    assert "logs: pod checkout-7d9f8-abcde no longer exists" in detail
+    assert "Failed sources: logs" in detail
+
+
+def test_a_healthy_result_without_findings_has_no_detail() -> None:
+    payload = (FIXTURES / "minimal.json").read_text(encoding="utf-8")
+
+    assert _correlate(0, payload).detail == ""
