@@ -739,7 +739,7 @@ Compile Markdown/HTML/JSON artifacts with a verdict-led summary.
 Needs either:
 
 - the `reveal` binary (2.x) from [releases](https://github.com/perfsage/reveal/releases), found via `REVEAL_BIN`, `PATH`, `~/.local/bin`, `/usr/local/bin` or `/opt/homebrew/bin`; or
-- Docker, which runs `aashu3201/reveal:latest analyze` with the JTL bind-mounted read-only (`--mount`; a path containing `,` is rejected). A container still running at the timeout is removed.
+- Docker, which runs `aashu3201/reveal:latest analyze` with the JTL bind-mounted read-only (`--mount`; a path containing `,` or `"` is rejected). A container still running at the timeout is removed.
 
 With neither, `report.reveal.available` is `false` and `detail` says how to install. Global `p99` and `error_rate` SLOs from `slo_path` become `--p99-ms` / `--error-rate-pct`; the p90 objective stays at Reveal's default (1000 ms), so Reveal's verdict can differ from the MCP verdict and does not change it.
 

@@ -15,6 +15,11 @@
 - The Docker fallback works with Windows drive-letter paths and removes its container after a timeout.
 - A degraded SignalPilot analysis with no findings is reported as incomplete.
 
+- Process stderr appears once in errors and reports, stripped of ANSI codes, with obvious secrets redacted and capped at about 2,000 characters (no `values.stderr`).
+- Failure text is quoted as inline code in Markdown reports.
+- An unwritable Reveal output path is a structured error; `"` in a JTL path is rejected for Docker; non-numeric extra Reveal config keys are ignored.
+- A degraded SignalPilot result with no findings says so in `detail`.
+
 ### Added
 
 - `REVEAL_TOKEN` bearer authentication for uploads.
