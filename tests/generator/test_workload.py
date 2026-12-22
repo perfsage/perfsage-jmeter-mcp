@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from perfsage_jmeter_mcp import errors
-from perfsage_jmeter_mcp.generator.workload import WorkloadProfile
+from perfsage_jmeter_mcp.generator.workload import WorkloadProfile, parse_workload
 
 
 def test_fixed_profile_holds_threads_for_the_duration() -> None:
@@ -87,3 +87,16 @@ def test_burst_round_trips_through_a_dict() -> None:
     )
 
     assert WorkloadProfile.from_dict(profile.to_dict()) == profile
+
+
+def test_parse_workload_rejects_an_unknown_strategy() -> None:
+    with pytest.raises(errors.ScriptGenerationError) as caught:
+        parse_workload({"strategy": "spike", "threads": 1, "duration_seconds": 5})
+
+    assert "strategy" in caught.value.failure
+    assert caught.value.values == {"strategy": "spike", "allowed": "burst,fixed,ramp,stress"}
+
+
+def test_profile_alias_with_an_unknown_strategy_is_rejected() -> None:
+    with pytest.raises(errors.ScriptGenerationError, match="unknown strategy"):
+        parse_workload({"profile": "soak", "threads": 1, "duration_seconds": 5})
