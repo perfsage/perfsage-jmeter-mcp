@@ -132,3 +132,27 @@ def test_findings_are_json_serialisable() -> None:
     import json
 
     assert json.dumps([f.to_dict() for f in bottlenecks.analyze(jtl.summarize(FIXTURE))])
+
+
+def test_messages_and_evidence_show_rounded_numbers_not_float_noise() -> None:
+    findings = bottlenecks.analyze(
+        _summary(
+            _metrics(
+                "GET /",
+                p50_ms=2421.0,
+                p95_ms=7564.999999999999,
+                p99_ms=9599.720000000001,
+                max_ms=80_001,
+                tail_ratio=3.9652000000000003,
+                error_rate=0.0123456,
+                errors=1,
+            )
+        )
+    )
+
+    for finding in findings:
+        assert "99999" not in finding.message and "00000" not in finding.message, finding.message
+    slow = next(f for f in findings if f.category == "slow_endpoint")
+    assert "p95=7565.0 ms" in slow.message
+    assert slow.evidence["p95_ms"] == 7565.0
+    assert slow.evidence["error_rate"] == 0.0123
