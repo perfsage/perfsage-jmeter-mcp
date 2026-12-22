@@ -43,13 +43,15 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - `editor/`: surgical ElementTree edit; single TG only; new file default (`overwrite=true` to replace)
 - Ops: set_workload, change_method, set_path/header/body, rename_sampler, wrap_loop/while, add_jsr223
 - Targets: TransactionController preferred; nested HTTPSamplerProxy not separate selectors
+- Labels = `CapturedRequest.name`; `${x}` shown as `{x}` (JMeter expands `${}` in labels); JMX and Locust share it
+- `generator/locust.py`: static template + `pformat` literals only; LoadTestShape from workload; `throughput_rpm` rejected; secrets → `PERFSAGE_SECRET_*`, unresolved `${x}` → `PERFSAGE_VAR_*`; fails at start if unset
 
 ## MCP server
 - Pin `mcp[cli]>=1.2,<2`; `_guard` → `ok` + always `next_action` (additive); never ToolError for PerfSageError
 - Schema via `Annotated[dict, Field(json_schema_extra=…)]` (`WorkloadInput`/`GuardrailInput`/`EditOperations`)
 - Guardrail aliases: `i_understand_the_risk`, `max_error_rate`, `max_p95_ms`; reject unknowns
 - `import_traffic` compact by default; persists full flow under `cache/flows/{flow_id}.json` (`flow_path`)
-- `correlate_flow`/`generate_jmx` accept flow object **or** `flow_path`; `edit_jmx` → then `run_test`
+- `correlate_flow`/`generate_jmx`/`generate_locust` accept flow object **or** `flow_path`; `edit_jmx` → then `run_test`
 - Optional `run_id` (`[A-Za-z0-9._-]{1,64}`); collision → error unless `overwrite=true`
 - `force_docker=true` → `execution_mode=docker` when docker_available (else ready=false)
 
@@ -62,6 +64,7 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 - Contract fixtures in `tests/fixtures/` are copies/real output, never hand-written
 - `REVEAL_TOKEN` → bearer on upload; redact before truncating, never in reports
 - SignalPilot >=1.1: `analyze NS --window A..B --format json`; context via `SIGNALPILOT_KUBE_CONTEXT`; envelope `perfsage.signalpilot.analysis/1.x`; shape mismatch raises; exit 127 → available=False
+- Reveal gets `jtl.write_request_samples` copy (no TC rows) in `report/reveal/`; raw generated JTLs double-count in Reveal
 - Reveal 2.x: `REVEAL_BIN`/PATH else docker `aashu3201/reveal` (125/127 → unavailable); `analyze --json`; p99/error SLOs mapped, p90 default; `REVEAL_URL` uploads; verdict does not change MCP verdict
 - `html_report` null unless dir exists; discovery `compile_report(use_knee_results=True)` prefers knee-step JTL
 - Guardrails always-on; loose bounds need ack; statuses completed|aborted_by_guardrail|failed|timed_out
@@ -69,6 +72,14 @@ description: Core conventions and decisions for perfsage-jmeter-mcp
 ## TDD / Docs / UX
 - RED→GREEN; suite: `uv run --python 3.12 --extra dev pytest` (e2e marker for real JMeter; first run downloads JDK/JMeter to /tmp/perfsage-smoke, ~6 min)
 - Known pre-existing: ruff I001 in `.agents/skills/.../audit_readme.py`; mypy arg-type in `editor/load.py:49`
-- Version lives in `pyproject.toml`, `__init__.py`, `uv.lock` (`uv lock`)
+- Version lives in `pyproject.toml`, `__init__.py`, `uv.lock` (`uv lock`), `server.json` (x2), both plugin manifests + Claude marketplace entry
+- Locust e2e: `PERFSAGE_LOCUST_BIN=/path/locust` runs `tests/test_locust_end_to_end.py` (skips without locust); test with 3.10/3.11 via `UV_PROJECT_ENVIRONMENT=/tmp/venv31x`
+
+## Agent pack / directories
+- `plugins/perfsage`: `.cursor-plugin/plugin.json` + `.claude-plugin/plugin.json` (`mcpServers: ./mcp.json`), root `mcp.json`, `skills/<name>/SKILL.md` (frontmatter name+description only)
+- No `displayName` in plugin.json and marketplace description under `metadata` (Claude Code 2.1.92 rejects otherwise); validate with `claude plugin validate` old + `npx @anthropic-ai/claude-code@latest`
+- Playbooks name only real tools/params/flags/env vars; `tests/test_agent_pack.py` pins SignalPilot 1.1 / Reveal 2.0 CLI flags and SP/Reveal MCP tool names
+- `server.json` schema 2025-12-11 vendored in `tests/fixtures/mcp-registry/`; `mcp-publisher validate` passes; README holds `mcp-name` marker; `glama.json` maintainers; no Smithery file
+- Never commit `mcp-directory-*.json`
 - `login_flow.har` is correlation-only (`shop.perfsage.test` offline); README must say so
 - Beta feedback ledger: `.beta-test/feedback/{BACKLOG,DEV-PROGRESS}.md`

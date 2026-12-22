@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0] - Unreleased
+
+### Added
+
+- `generate_locust` turns the flow, correlation report and workload used for `generate_jmx` into a runnable Locust locustfile.
+  - Request names match the JMX samplers.
+  - Correlation extractors (JSON path, regex, boundary) and cookies are replayed.
+  - Think time and loops carry over, and users and spawn rate come from a `LoadTestShape`: fixed, ramp, stress and burst.
+  - Recorded credentials (auth headers, API keys, passwords, JWTs) are replaced by `PERFSAGE_SECRET_*` environment variables, so no secret is written into the file. The tool returns them as `required_env`.
+- The PerfSage agent pack (`plugins/perfsage`), one plugin for Cursor and Claude Code. It bundles the JMeter, SignalPilot and Reveal MCP servers and four playbooks:
+  - release regression
+  - capacity and sizing
+  - JMeter to k6/Locust migration parity
+  - incident to load test
+
+  Marketplace manifests are at the repository root.
+- `server.json` for the official MCP Registry (`io.github.perfsage/perfsage-jmeter-mcp`) and `glama.json` for Glama.
+
+### Fixed
+
+- A correlated path segment in a sampler name (`POST /api/cart/${cart_id}/checkout`) was expanded by JMeter at run time, so every value got its own label. Sample labels now show the segment as `{cart_id}`; the same label is used in Locust scripts.
+- `compile_report(use_reveal=true)` gave Reveal the raw JTL, in which every request of a generated plan appears twice (once more as its transaction controller), so Reveal counted each request twice. Reveal now gets a copy without those rows, in the run's `report/reveal/` folder, for analysis and upload.
+
 ## 0.3.0
 
 ### Fixed

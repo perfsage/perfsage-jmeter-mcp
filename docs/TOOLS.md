@@ -358,6 +358,64 @@ Plans larger than 200_000 characters return `jmx_truncated: true` instead of inl
 
 ---
 
+## `generate_locust`
+
+Build a runnable [Locust](https://locust.io) locustfile from the same correlated flow, correlation report and workload as `generate_jmx`.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `flow` | object \| str | required | Correlated flow JSON or the `flow_path` from `correlate_flow` |
+| `correlation_report` | object | required | Report from `correlate_flow` |
+| `workload` | object | required | Same schema as `generate_jmx`; `throughput_rpm` is rejected |
+| `output_path` | str \| null | `null` | Defaults to `~/.perfsage/runs/locust-*/locustfile.py` |
+
+**What the file contains:**
+
+- **Requests:** one Locust request per flow request, named like the JMX sampler (`POST /api/auth/login`), so results from both tools line up per label in Reveal. A request fails when the status differs from the recorded 2xx status (otherwise 200).
+- **Correlation:** extractors are replayed from the correlation report (JSON path, regex, boundary; body or headers). A value that is not found takes the extractor's default and fails that request with `correlation <name> not found`. Cookies are kept by the Locust session.
+- **Load:** a `LoadTestShape` built from the workload: fixed and ramp (users and spawn rate), stress (steps of 10 % every `ramp_up_seconds`) and burst. Locust stops when the last stage ends, so the file needs no `-u`, `-r` or `-t` flags. `think_time_ms` is slept before each request, and `loops` (when not `-1`) stops each user after that many iterations.
+- **Secrets:** recorded credentials are not written into the file. This covers Authorization and API-key headers, credential fields in query strings and in JSON or form bodies, and JWTs anywhere. Each is replaced by a `PERFSAGE_SECRET_<NAME>` environment variable. Recorded `Cookie` headers are dropped; the session collects its own cookies. Unresolved `${name}` inputs (for example OpenAPI path parameters) become `PERFSAGE_VAR_<NAME>`. The file fails at start, naming every missing variable.
+- **Host:** requests to the first request's origin are relative to `HOST`, so `--host` retargets the test. Requests to other origins keep their absolute URL.
+
+**Example call:** the same `flow` and `correlation_report` as the `generate_jmx` example, with:
+
+```json
+{
+  "workload": {
+    "strategy": "ramp",
+    "threads": 50,
+    "ramp_up_seconds": 25,
+    "duration_seconds": 300,
+    "think_time_ms": 1000
+  },
+  "output_path": "/tmp/locustfile.py"
+}
+```
+
+**Example response** (`locustfile` omitted):
+
+```json
+{
+  "ok": true,
+  "path": "/tmp/locustfile.py",
+  "required_env": [
+    {
+      "name": "PERFSAGE_SECRET_PASS",
+      "description": "\"pass\" in the body of POST /api/auth/login",
+      "secret": true
+    }
+  ],
+  "command": "locust -f /tmp/locustfile.py --headless",
+  "next_action": "Set PERFSAGE_SECRET_PASS in the environment, then run: locust -f /tmp/locustfile.py --headless"
+}
+```
+
+The generated file declares the load as data, for example `STAGES = [(300, 50, 2.0)]` (end second, users, spawn rate) and `THINK_TIME_SECONDS = 1.0`. Files larger than 200_000 characters return `locustfile_truncated: true` instead of inline `locustfile`. Locust itself is not a dependency of this package; install it where the test runs (`pip install locust`).
+
+---
+
 ## `edit_jmx`
 
 Apply structured edits to an existing single-ThreadGroup `.jmx` and write a **new** plan by default. The LLM translates natural-language asks into `operations[]`.

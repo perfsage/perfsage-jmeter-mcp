@@ -1,0 +1,55 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.perfsage/perfsage-jmeter-mcp",
+  "title": "PerfSage JMeter MCP",
+  "description": "Load tests for agents: correlated JMeter and Locust scripts, self-healing runs, capacity and SLOs",
+  "version": "0.4.0",
+  "websiteUrl": "https://perfsage.com",
+  "repository": {
+    "url": "https://github.com/perfsage/perfsage-jmeter-mcp",
+    "source": "github",
+    "id": "1328821471"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "perfsage-jmeter-mcp",
+      "version": "0.4.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "REVEAL_URL",
+          "description": "Reveal server URL; compile_report uploads results there when set",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "REVEAL_TOKEN",
+          "description": "Reveal API token used with REVEAL_URL",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "REVEAL_BIN",
+          "description": "Path to the reveal binary (default: PATH, then Docker)",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "SIGNALPILOT_BIN",
+          "description": "Path to the signalpilot CLI for Kubernetes root-cause analysis",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

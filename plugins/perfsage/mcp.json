@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "perfsage-jmeter": {
+      "command": "uvx",
+      "args": ["--from", "perfsage-jmeter-mcp>=0.4.0", "perfsage-jmeter-mcp"]
+    },
+    "signalpilot": {
+      "command": "signalpilot",
+      "args": ["mcp"]
+    },
+    "reveal": {
+      "command": "reveal",
+      "args": ["mcp"]
+    }
+  }
+}

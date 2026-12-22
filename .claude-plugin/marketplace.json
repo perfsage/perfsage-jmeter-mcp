@@ -1,0 +1,18 @@
+{
+  "name": "perfsage",
+  "owner": {
+    "name": "PerfSage",
+    "email": "hello@perfsage.com"
+  },
+  "metadata": {
+    "description": "PerfSage plugins for performance engineering agents."
+  },
+  "plugins": [
+    {
+      "name": "perfsage",
+      "source": "./plugins/perfsage",
+      "description": "Performance testing playbooks for agents: run JMeter or Locust tests, compare releases in Reveal and explain the server side with SignalPilot.",
+      "version": "0.4.0"
+    }
+  ]
+}
