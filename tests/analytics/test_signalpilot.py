@@ -247,7 +247,8 @@ def test_signalpilot_1_0_is_told_to_upgrade() -> None:
         _correlate(2, stderr=stderr)
 
     assert excinfo.value.failure == (
-        "SignalPilot >= 1.1 required, upgrade with pip install -U perfsage-signalpilot"
+        "SignalPilot >= 1.1 required, upgrade with pipx install 'perfsage-signalpilot>=1.1' "
+        "or brew install perfsage/tap/signalpilot"
     )
 
 
