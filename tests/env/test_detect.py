@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+import pytest
 
 from perfsage_jmeter_mcp import config
 from perfsage_jmeter_mcp.env import detect
@@ -242,3 +245,27 @@ def test_host_platform_current_returns_valid_values() -> None:
     host = detect.HostPlatform.current()
     assert host.system in {"darwin", "linux", "windows"}
     assert host.arch in {"x64", "aarch64"}
+
+
+def test_make_runner_passes_env_overrides_to_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERFSAGE_INHERITED", "kept")
+    runner = detect.make_runner(env={"PERFSAGE_OVERRIDE": "set"})
+
+    code, stdout, _ = runner(
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ['PERFSAGE_INHERITED'], os.environ['PERFSAGE_OVERRIDE'])",
+        ]
+    )
+
+    assert (code, stdout.strip()) == (0, "kept set")
+
+
+def test_make_runner_reports_a_timeout_as_124_not_missing_command() -> None:
+    runner = detect.make_runner(timeout=1)
+
+    code, _, stderr = runner([sys.executable, "-c", "import time; time.sleep(5)"])
+
+    assert code == 124
+    assert "timed out" in stderr
